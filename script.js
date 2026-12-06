@@ -1,4 +1,15 @@
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+    const SUPABASE_URL = 'https://qgriwceyrndaezgsoges.supabase.co';
+    const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Yh5GDBLv8lycd3zbCkxAcA_qSb4x4vZ';
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const SALON_ID = (urlParams.get('salon') || 'perkins-rowe').trim().toLowerCase();
+
+    const supabaseClient =
+        window.supabase && typeof window.supabase.createClient === 'function'
+            ? window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)
+            : null;
+
     const dateEl = document.getElementById('current-date');
     if (dateEl) {
         dateEl.innerText = new Date().toLocaleDateString('en-US', {
@@ -37,22 +48,148 @@ document.addEventListener('DOMContentLoaded', () => {
         ...baseRoster.filter(t => t.skill === 'red').sort((a, b) => a.name.localeCompare(b.name))
     ];
 
-    let boardState = staffRoster.map((tech, idx) => ({
-        id: tech.id,
-        name: tech.name,
-        skill: tech.skill,
-        section: 'bank',
-        slot: null,
-        aptMarks: 0,
-        bankOrder: idx
-    }));
+    function createDefaultBoardState() {
+        return staffRoster.map((tech, idx) => ({
+            id: tech.id,
+            name: tech.name,
+            skill: tech.skill,
+            section: 'bank',
+            slot: null,
+            aptMarks: 0,
+            bankOrder: idx
+        }));
+    }
 
+    function normalizeBoardState(rawList) {
+        const defaults = createDefaultBoardState();
+        if (!Array.isArray(rawList) || rawList.length === 0) {
+            return defaults;
+        }
+
+        const savedById = new Map(rawList.map(item => [item.id, item]));
+        return defaults.map(def => {
+            const saved = savedById.get(def.id);
+            if (!saved) return def;
+
+            const validSection =
+                saved.section === 'waiting' || saved.section === 'working'
+                    ? saved.section
+                    : 'bank';
+            const parsedSlot =
+                typeof saved.slot === 'number' && saved.slot >= 0 && saved.slot < SLOT_COUNT
+                    ? saved.slot
+                    : null;
+
+            return {
+                ...def,
+                section: validSection === 'bank' ? 'bank' : (parsedSlot !== null ? validSection : 'bank'),
+                slot: validSection === 'bank' ? null : parsedSlot,
+                aptMarks: typeof saved.aptMarks === 'number' ? Math.abs(saved.aptMarks) % 3 : 0,
+                bankOrder: typeof saved.bankOrder === 'number' ? saved.bankOrder : def.bankOrder
+            };
+        });
+    }
+
+    let boardState = createDefaultBoardState();
     let selectedTechId = null;
+    let isApplyingRemoteUpdate = false;
+    let saveTimer = null;
+
+    async function loadBoardFromSupabase() {
+        if (!supabaseClient) return;
+
+        try {
+            const { data, error } = await supabaseClient
+                .from('turn_boards')
+                .select('board_state')
+                .eq('salon_id', SALON_ID)
+                .maybeSingle();
+
+            if (error) {
+                console.error('Supabase load error:', error.message);
+                return;
+            }
+
+            if (data && Array.isArray(data.board_state) && data.board_state.length > 0) {
+                isApplyingRemoteUpdate = true;
+                boardState = normalizeBoardState(data.board_state);
+                renderAll();
+                isApplyingRemoteUpdate = false;
+            } else {
+                await saveBoardToSupabase();
+            }
+        } catch (err) {
+            console.error('Unexpected Supabase load error:', err);
+        }
+    }
+
+    async function saveBoardToSupabase() {
+        if (!supabaseClient || isApplyingRemoteUpdate) return;
+
+        try {
+            const { error } = await supabaseClient
+                .from('turn_boards')
+                .upsert(
+                    {
+                        salon_id: SALON_ID,
+                        board_state: boardState,
+                        updated_at: new Date().toISOString()
+                    },
+                    { onConflict: 'salon_id' }
+                );
+
+            if (error) {
+                console.error('Supabase save error:', error.message);
+            }
+        } catch (err) {
+            console.error('Unexpected Supabase save error:', err);
+        }
+    }
+
+    function scheduleSaveBoard() {
+        if (isApplyingRemoteUpdate) return;
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => {
+            saveBoardToSupabase();
+        }, 120);
+    }
+
+    function subscribeToRealtimeBoard() {
+        if (!supabaseClient) return;
+
+        supabaseClient
+            .channel(`turn-board-${SALON_ID}`)
+            .on(
+                'postgres_changes',
+                {
+                    event: '*',
+                    schema: 'public',
+                    table: 'turn_boards',
+                    filter: `salon_id=eq.${SALON_ID}`
+                },
+                (payload) => {
+                    const nextState = payload?.new?.board_state;
+                    if (Array.isArray(nextState) && nextState.length > 0) {
+                        isApplyingRemoteUpdate = true;
+                        selectedTechId = null;
+                        boardState = normalizeBoardState(nextState);
+                        renderAll();
+                        isApplyingRemoteUpdate = false;
+                    }
+                }
+            )
+            .subscribe();
+    }
+
+    function commitBoardChange() {
+        renderAll();
+        scheduleSaveBoard();
+    }
 
     function cycleAptBars(tech) {
         tech.aptMarks = (tech.aptMarks + 1) % 3;
         selectedTechId = null;
-        renderAll();
+        commitBoardChange();
     }
 
     function applyModeUI() {
@@ -95,7 +232,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         aptMarks: 0
                     }));
                     selectedTechId = null;
-                    renderAll();
+                    commitBoardChange();
                 }
             };
         }
@@ -123,7 +260,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (selectedTechId) {
                         moveTechToColumn(selectedTechId, sectionName, i);
                         selectedTechId = null;
-                        renderAll();
+                        commitBoardChange();
                     }
                 };
 
@@ -142,7 +279,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (data.techId) {
                             moveTechToColumn(data.techId, sectionName, i);
                             selectedTechId = null;
-                            renderAll();
+                            commitBoardChange();
                         }
                     } catch (_) {}
                 };
@@ -215,7 +352,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         active.slot = null;
                         packAllActiveColumns();
                         selectedTechId = null;
-                        renderAll();
+                        commitBoardChange();
                         return;
                     }
                 }
@@ -230,10 +367,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         tech.slot = activeCount;
                         packAllActiveColumns();
                         selectedTechId = null;
+                        commitBoardChange();
                     } else {
                         selectedTechId = tech.id;
+                        renderAll();
                     }
-                    renderAll();
                 }
             };
 
@@ -368,7 +506,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         packAllActiveColumns();
                     }
                     selectedTechId = null;
-                    renderAll();
+                    commitBoardChange();
                 }
             } catch (_) {}
         };
@@ -379,4 +517,7 @@ document.addEventListener('DOMContentLoaded', () => {
     applyModeUI();
     renderAll();
     attachBankDrop();
+
+    await loadBoardFromSupabase();
+    subscribeToRealtimeBoard();
 });
