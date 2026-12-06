@@ -4,6 +4,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const urlParams = new URLSearchParams(window.location.search);
     const SALON_ID = (urlParams.get('salon') || 'perkins-rowe').trim().toLowerCase();
+    const isTvLocked = (urlParams.get('view') || '').trim().toLowerCase() === 'tv';
 
     const supabaseClient =
         window.supabase && typeof window.supabase.createClient === 'function'
@@ -19,7 +20,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    let isEditor = true;
+    let isEditor = !isTvLocked;
     const SLOT_COUNT = 20;
 
     const baseRoster = [
@@ -200,6 +201,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (modeBtn) {
             modeBtn.innerText = isEditor ? 'Mode: Editor' : 'Mode: Viewer';
             modeBtn.classList.toggle('viewer-active', !isEditor);
+            modeBtn.style.display = isTvLocked ? 'none' : 'inline-block';
         }
         if (resetBtn) {
             resetBtn.style.display = isEditor ? 'inline-block' : 'none';
@@ -213,6 +215,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const modeBtn = document.getElementById('mode-toggle-btn');
         if (modeBtn) {
             modeBtn.onclick = () => {
+                if (isTvLocked) return;
                 isEditor = !isEditor;
                 selectedTechId = null;
                 applyModeUI();
