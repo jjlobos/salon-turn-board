@@ -195,6 +195,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function applyModeUI() {
         document.body.classList.toggle('editor-mode', isEditor);
+        document.body.classList.toggle('tv-view', isTvLocked);
+
         const modeBtn = document.getElementById('mode-toggle-btn');
         const resetBtn = document.getElementById('reset-btn');
 
@@ -204,7 +206,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             modeBtn.style.display = isTvLocked ? 'none' : 'inline-block';
         }
         if (resetBtn) {
-            resetBtn.style.display = isEditor ? 'inline-block' : 'none';
+            resetBtn.style.display = (!isTvLocked && isEditor) ? 'inline-block' : 'none';
         }
         if (!isEditor) {
             selectedTechId = null;
@@ -226,7 +228,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const resetBtn = document.getElementById('reset-btn');
         if (resetBtn) {
             resetBtn.onclick = () => {
-                if (!isEditor) return;
+                if (!isEditor || isTvLocked) return;
                 if (confirm("Are you sure you want to reset the board? This will move all technicians back to the 'Not Working' bank for a new day.")) {
                     boardState = boardState.map(t => ({
                         ...t,
@@ -296,6 +298,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function renderAll() {
+        if (!document.getElementById('waiting-row')?.children.length || !document.getElementById('working-row-track')?.children.length) {
+            buildTracks();
+        }
+
         const clearTrack = (containerId) => {
             const container = document.getElementById(containerId);
             if (!container) return;
@@ -347,6 +353,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             boardContainer.style.transform = '';
         }
 
+        applyModeUI();
         renderBank();
     }
 
@@ -386,4 +393,163 @@ document.addEventListener('DOMContentLoaded', async () => {
                     selectedTechId = null;
                     renderAll();
                 } else {
-                    const activeCount =
+                    const activeCount = boardState.filter(t => t.section !== 'bank').length;
+                    if (activeCount < SLOT_COUNT) {
+                        tech.section = 'waiting';
+                        tech.slot = activeCount;
+                        packAllActiveColumns();
+                        selectedTechId = null;
+                        commitBoardChange();
+                    } else {
+                        selectedTechId = tech.id;
+                        renderAll();
+                    }
+                }
+            };
+
+            el.ondragstart = (e) => {
+                if (!isEditor) return;
+                e.dataTransfer.setData('text/plain', JSON.stringify({ techId: tech.id }));
+            };
+
+            const hint = document.createElement('div');
+            hint.className = 'bank-hint';
+            hint.innerText = 'TAP or DRAG';
+            el.appendChild(hint);
+
+            bankElement.appendChild(el);
+        });
+    }
+
+    function createTokenElement(tech) {
+        const token = document.createElement('div');
+        token.className = `tech-token ${tech.skill}`;
+        if (selectedTechId === tech.id) token.classList.add('selected');
+        token.innerText = tech.name;
+        token.draggable = isEditor;
+
+        token.onclick = (e) => {
+            e.stopPropagation();
+            if (!isEditor) return;
+            selectedTechId = selectedTechId === tech.id ? null : tech.id;
+            renderAll();
+        };
+
+        token.ondblclick = (e) => {
+            e.stopPropagation();
+            if (!isEditor) return;
+            cycleAptBars(tech);
+        };
+
+        token.oncontextmenu = (e) => {
+            if (!isEditor) return;
+            e.preventDefault();
+            e.stopPropagation();
+            cycleAptBars(tech);
+        };
+
+        const hint = document.createElement('div');
+        hint.className = 'token-hint';
+        hint.innerText = 'CLICK: MOVE / 2x OR R-CLICK: APT';
+        token.appendChild(hint);
+
+        if (tech.aptMarks > 0) {
+            const bars = document.createElement('div');
+            bars.className = 'apt-bars';
+            for (let b = 0; b < tech.aptMarks; b++) {
+                const bar = document.createElement('div');
+                bar.className = 'apt-bar';
+                bars.appendChild(bar);
+            }
+            token.appendChild(bars);
+        }
+
+        token.ondragstart = (e) => {
+            if (!isEditor) return;
+            e.dataTransfer.setData('text/plain', JSON.stringify({ techId: tech.id }));
+        };
+
+        return token;
+    }
+
+    function packAllActiveColumns() {
+        const activeOrdered = boardState
+            .filter(t => t.section === 'waiting' || t.section === 'working')
+            .sort((a, b) => a.slot - b.slot);
+
+        activeOrdered.forEach((tech, idx) => {
+            if (idx < SLOT_COUNT) {
+                tech.slot = idx;
+            } else {
+                tech.section = 'bank';
+                tech.slot = null;
+            }
+        });
+    }
+
+    function moveTechToColumn(techId, targetSection, targetColumn) {
+        const movingTech = boardState.find(t => t.id === techId);
+        if (!movingTech) return;
+
+        const wasActive = movingTech.section === 'waiting' || movingTech.section === 'working';
+        const currentColumn = movingTech.slot;
+
+        if (wasActive && currentColumn === targetColumn) {
+            movingTech.section = targetSection;
+            packAllActiveColumns();
+            return;
+        }
+
+        const othersInLine = boardState
+            .filter(t => t.id !== techId && (t.section === 'waiting' || t.section === 'working'))
+            .sort((a, b) => a.slot - b.slot);
+
+        const insertIdx = Math.max(0, Math.min(targetColumn, othersInLine.length));
+        movingTech.section = targetSection;
+        othersInLine.splice(insertIdx, 0, movingTech);
+
+        othersInLine.forEach((tech, idx) => {
+            if (idx < SLOT_COUNT) {
+                tech.slot = idx;
+            } else {
+                tech.section = 'bank';
+                tech.slot = null;
+            }
+        });
+    }
+
+    function attachBankDrop() {
+        const bankZone = document.getElementById('manager-bank');
+        if (!bankZone) return;
+        bankZone.ondragover = (e) => {
+            if (!isEditor) return;
+            e.preventDefault();
+        };
+        bankZone.ondrop = (e) => {
+            if (!isEditor) return;
+            e.preventDefault();
+            try {
+                const data = JSON.parse(e.dataTransfer.getData('text/plain'));
+                if (data.techId) {
+                    const tech = boardState.find(t => t.id === data.techId);
+                    if (tech && tech.section !== 'bank') {
+                        tech.section = 'bank';
+                        tech.slot = null;
+                        packAllActiveColumns();
+                    }
+                    selectedTechId = null;
+                    commitBoardChange();
+                }
+            } catch (_) {}
+        };
+    }
+
+    hookUpHeaderButtons();
+    buildTracks();
+    applyModeUI();
+    renderAll();
+    attachBankDrop();
+
+    await loadBoardFromSupabase();
+    subscribeToRealtimeBoard();
+});
