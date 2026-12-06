@@ -297,6 +297,47 @@ document.addEventListener('DOMContentLoaded', async () => {
         createSlots('working-row-track', 'working');
     }
 
+    function applyTvAutoScale() {
+        const boardContainer = document.querySelector('.board-container') || document.body;
+        if (!isTvLocked) {
+            boardContainer.style.transformOrigin = '';
+            boardContainer.style.transform = '';
+            boardContainer.style.width = '';
+            document.documentElement.style.overflowX = '';
+            return;
+        }
+
+        const activeTechs = boardState.filter(
+            t => t.section === 'waiting' || t.section === 'working'
+        );
+        const activeCount = activeTechs.length;
+        const maxSlotIndex = activeTechs.reduce(
+            (maxIdx, t) => (typeof t.slot === 'number' && t.slot > maxIdx ? t.slot : maxIdx),
+            0
+        );
+
+        // Reset transform temporarily to measure true unscaled width
+        boardContainer.style.transform = '';
+        boardContainer.style.width = '';
+        const baseWidth = boardContainer.scrollWidth || window.innerWidth;
+
+        let desiredScale = 1;
+        if (activeCount > 0 && activeCount <= 8 && maxSlotIndex <= 10) {
+            desiredScale = 1.15;
+        } else if (activeCount <= 14 && maxSlotIndex <= 14) {
+            desiredScale = 1.08;
+        }
+
+        // Prevent horizontal clipping by fitting inside viewport width
+        const maxFitScale = Math.min(1.2, (window.innerWidth - 16) / Math.max(baseWidth, 1));
+        const finalScale = Math.max(0.7, Math.min(desiredScale, maxFitScale));
+
+        document.documentElement.style.overflowX = 'hidden';
+        boardContainer.style.transformOrigin = 'top left';
+        boardContainer.style.transform = finalScale !== 1 ? `scale(${finalScale.toFixed(3)})` : '';
+        boardContainer.style.width = finalScale !== 1 ? `${(100 / finalScale).toFixed(2)}%` : '';
+    }
+
     function renderAll() {
         if (!document.getElementById('waiting-row')?.children.length || !document.getElementById('working-row-track')?.children.length) {
             buildTracks();
@@ -331,30 +372,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             document.querySelectorAll('.slot').forEach(slotEl => slotEl.classList.add('target-ready'));
         }
 
-        const boardContainer = document.querySelector('.board-container') || document.body;
-        if (isTvLocked) {
-            const activeCount = boardState.filter(
-                t => t.section === 'waiting' || t.section === 'working'
-            ).length;
-
-            let tvScale = 1;
-            if (activeCount > 0 && activeCount <= 8) {
-                tvScale = 1.25;
-            } else if (activeCount <= 12) {
-                tvScale = 1.15;
-            } else if (activeCount <= 16) {
-                tvScale = 1.07;
-            }
-
-            boardContainer.style.transformOrigin = 'top center';
-            boardContainer.style.transform = tvScale > 1 ? `scale(${tvScale})` : '';
-        } else {
-            boardContainer.style.transformOrigin = '';
-            boardContainer.style.transform = '';
-        }
-
         applyModeUI();
         renderBank();
+        applyTvAutoScale();
     }
 
     function renderBank() {
@@ -543,6 +563,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             } catch (_) {}
         };
     }
+
+    window.addEventListener('resize', () => {
+        if (isTvLocked) applyTvAutoScale();
+    });
 
     hookUpHeaderButtons();
     buildTracks();
