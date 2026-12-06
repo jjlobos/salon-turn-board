@@ -1,0 +1,29 @@
+<link rel="stylesheet" href="./style.css">
+
+<header>
+    <div class="header-left">
+        <h1>SALON TURN BOARD</h1>
+        <button class="btn-mode" id="mode-toggle-btn" onclick="toggleEditorMode()">Mode: Editor</button>
+        <button class="btn-reset" id="reset-btn" onclick="resetBoard()">Reset Board</button>
+    </div>
+    <div style="font-size: 14px; font-weight: 700;" id="current-date"></div>
+</header>
+
+<div class="board-container">
+    <div>
+        <div class="section-title">⏱️ 1. Waiting</div>
+        <div class="slots-row" id="waiting-row"></div>
+    </div>
+
+    <div>
+        <div class="section-title">💅 2. Working</div>
+        <div class="slots-row" id="working-row-track"></div>
+    </div>
+
+    <div class="setup-bank" id="bank-section">
+        <div class="section-title">🗄️ 3. Not Working Today</div>
+        <div class="bank-tokens" id="manager-bank"></div>
+    </div>
+</div>
+
+<script src="./script.js"></script>

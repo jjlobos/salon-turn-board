@@ -1,0 +1,346 @@
+* {
+    box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+}
+
+body {
+    background-color: #ffffff;
+    color: #000000;
+    margin: 0;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    user-select: none;
+}
+
+header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    border-bottom: 2px solid #000;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+}
+
+.header-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+h1 {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+}
+
+/* Mode Toggle Button */
+.btn-mode {
+    background-color: #142850;
+    color: #ffffff;
+    border: 2px solid #0b1730;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    border-radius: 20px;
+    cursor: pointer;
+    text-transform: uppercase;
+}
+
+.btn-mode.viewer-active {
+    background-color: #4b5563;
+    border-color: #374151;
+}
+
+/* Master Reset Button Styling */
+.btn-reset {
+    background-color: #ff4b2b;
+    color: #fff;
+    border: 2px solid #ff2a55;
+    padding: 6px 14px;
+    font-size: 12px;
+    font-weight: 700;
+    border-radius: 20px;
+    cursor: pointer;
+    text-transform: uppercase;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.12);
+    transition: background-color 0.2s;
+}
+
+.btn-reset:hover {
+    background-color: #ff1f1f;
+}
+
+/* Tap-to-Move Selection Banner */
+.selection-banner {
+    background-color: #eef4ff;
+    border: 2px solid #142850;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.btn-cancel-select {
+    background: #142850;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.board-container {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex-grow: 1;
+}
+
+.section-title {
+    font-size: 14px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    margin-bottom: 6px;
+}
+
+/* Responsive Grid Tracks (No Horizontal Cut-Off) */
+.slots-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    gap: 2px;
+    background-color: #f4f6f9;
+    padding: 6px;
+    border-radius: 8px;
+    border: 1px dashed #bbb;
+    min-height: 108px;
+    align-items: center;
+}
+
+#working-row-track {
+    background-color: #ffffff;
+    border: 2px solid #000000;
+}
+
+/* Larger Numbered Boxes */
+.slot {
+    height: 100px;
+    border: 1.5px solid #cfcfcf;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    background-color: #ffffff;
+    transition: background-color 0.2s, border-color 0.2s;
+}
+
+body.editor-mode .slot:hover {
+    border-color: #142850;
+}
+
+.slot.drag-over,
+.slot.target-ready {
+    background-color: #e3f2fd;
+    border-color: #2196f3;
+}
+
+.slot-num {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #999;
+}
+
+/* Larger Board Circles with Bold, Wide Names */
+.tech-token {
+    width: 90px;
+    height: 90px;
+    border-radius: 50%;
+    padding: 2px 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1.0;
+    letter-spacing: -0.4px;
+    overflow-wrap: normal;
+    word-break: keep-all;
+    font-weight: 900;
+    font-size: 18px;
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 3px 6px rgba(0, 0, 0, 0.16);
+    position: relative;
+    z-index: 5;
+}
+
+body.editor-mode .tech-token {
+    cursor: grab;
+}
+
+body.editor-mode .tech-token:active {
+    cursor: grabbing;
+}
+
+body:not(.editor-mode) .tech-token {
+    cursor: default;
+}
+
+.tech-token.selected {
+    outline: 4px solid #ffd194;
+    outline-offset: 2px;
+    transform: scale(1.04);
+}
+
+.tech-token.red {
+    background: linear-gradient(135deg, #ff416c, #e6391c);
+    border: 2px solid #c92408;
+}
+
+/* Solid Dark Navy with White Text */
+.tech-token.yellow {
+    background: #142850;
+    color: #ffffff;
+    text-shadow: none;
+    border: 2px solid #0b1730;
+}
+
+/* Black Appointment Indicator Bars */
+.apt-bars {
+    position: absolute;
+    top: -11px;
+    display: flex;
+    gap: 3px;
+    justify-content: center;
+    width: 100%;
+    height: 7px;
+}
+
+.apt-bar {
+    width: 16px;
+    height: 6px;
+    background-color: #000000;
+    border-radius: 2px;
+}
+
+/* Hover Hints (Editor Only) */
+.token-hint,
+.bank-hint {
+    display: none;
+    position: absolute;
+    bottom: -18px;
+    background: #000;
+    color: #fff;
+    font-size: 9px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-weight: 700;
+    white-space: nowrap;
+    z-index: 20;
+}
+
+body.editor-mode .tech-token:hover .token-hint,
+body.editor-mode .tech-bank-item:hover .bank-hint {
+    display: block;
+}
+
+.setup-bank {
+    margin-top: auto;
+    border-top: 2px solid #000;
+    padding-top: 12px;
+}
+
+body:not(.editor-mode) .setup-bank {
+    display: none;
+}
+
+.bank-tokens {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    padding: 8px;
+    background: #f7f8fa;
+    border-radius: 6px;
+    min-height: 96px;
+    border: 1px solid #ddd;
+}
+
+/* Larger Bank Circles Matching Board Name Scale */
+.tech-bank-item {
+    width: 82px;
+    height: 82px;
+    border-radius: 50%;
+    padding: 2px 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1.0;
+    letter-spacing: -0.4px;
+    overflow-wrap: normal;
+    word-break: keep-all;
+    font-weight: 900;
+    font-size: 16.5px;
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.14);
+    cursor: pointer;
+    position: relative;
+    user-select: none;
+}
+
+.tech-bank-item.selected {
+    outline: 4px solid #ffd194;
+    outline-offset: 2px;
+}
+
+.tech-bank-item.red {
+    background: linear-gradient(135deg, #ff416c, #e6391c);
+    border: 2px solid #c92408;
+}
+
+.tech-bank-item.yellow {
+    background: #142850;
+    color: #ffffff;
+    text-shadow: none;
+    border: 2px solid #0b1730;
+}
+
+/* Mobile / Phone Adjustments */
+@media (max-width: 600px) {
+    .slots-row {
+        grid-template-columns: repeat(4, minmax(68px, 1fr));
+    }
+
+    .slot {
+        height: 84px;
+    }
+
+    .tech-token {
+        width: 74px;
+        height: 74px;
+        font-size: 15px;
+    }
+
+    .tech-bank-item {
+        width: 68px;
+        height: 68px;
+        font-size: 14px;
+    }
+}
