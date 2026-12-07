@@ -337,6 +337,9 @@ function applyTvLayout() {
         const workingRow = document.getElementById('working-row-track');
         if (!waitingRow || !workingRow) return;
 
+        const boardContainer =
+            waitingRow.closest('main, .board-container, .container') || waitingRow.parentElement;
+
         const allSlots = [
             ...Array.from(waitingRow.children),
             ...Array.from(workingRow.children)
@@ -347,10 +350,16 @@ function applyTvLayout() {
             document.body.style.display = '';
             document.body.style.flexDirection = '';
             document.body.style.justifyContent = '';
+            if (boardContainer) {
+                boardContainer.style.marginTop = '';
+                boardContainer.style.marginBottom = '';
+                boardContainer.style.width = '';
+            }
 
             allSlots.forEach(slotEl => {
                 slotEl.style.display = '';
                 slotEl.style.height = '';
+                slotEl.style.flexDirection = '';
                 slotEl.style.alignItems = '';
                 slotEl.style.justifyContent = '';
 
@@ -358,19 +367,30 @@ function applyTvLayout() {
                 if (token) {
                     token.style.width = '';
                     token.style.height = '';
+                    token.style.maxWidth = '';
+                    token.style.maxHeight = '';
                     token.style.fontSize = '';
+                    token.style.borderRadius = '';
                 }
             });
             waitingRow.style.display = '';
             workingRow.style.display = '';
+            waitingRow.style.gridTemplateColumns = '';
+            workingRow.style.gridTemplateColumns = '';
             return;
         }
 
-        // Vertically center the Waiting + Working sections on the TV screen
+        // Center Waiting + Working vertically in the middle of the TV screen
         document.body.style.minHeight = '100vh';
         document.body.style.display = 'flex';
         document.body.style.flexDirection = 'column';
         document.body.style.justifyContent = 'center';
+
+        if (boardContainer) {
+            boardContainer.style.marginTop = 'auto';
+            boardContainer.style.marginBottom = 'auto';
+            boardContainer.style.width = '100%';
+        }
 
         const activeTechs = boardState.filter(
             t => t.section === 'waiting' || t.section === 'working'
@@ -384,26 +404,23 @@ function applyTvLayout() {
             Math.max(activeTechs.length, highestOccupiedSlot + 1, 6)
         );
 
-        const slotHeightPx =
-            visibleSlotCount <= 8 ? 190 :
-            visibleSlotCount <= 10 ? 170 :
-            visibleSlotCount <= 14 ? 145 : 125;
+        const gapPx = visibleSlotCount <= 10 ? 12 : 8;
+        const rowWidth = waitingRow.clientWidth || window.innerWidth || 1280;
+        const estimatedSlotWidth = (rowWidth - gapPx * (visibleSlotCount - 1)) / visibleSlotCount;
 
-        const sizePx =
-            visibleSlotCount <= 8 ? 150 :
-            visibleSlotCount <= 10 ? 132 :
-            visibleSlotCount <= 14 ? 108 : 88;
-
-        const fontPx =
-            visibleSlotCount <= 8 ? 28 :
-            visibleSlotCount <= 10 ? 24 :
-            visibleSlotCount <= 14 ? 20 : 16;
+        // Keep width === height so it stays a true circle (never an oval) while filling the slot and growing taller
+        const circlePx = Math.max(
+            56,
+            Math.min(Math.floor(estimatedSlotWidth * 0.86), Math.floor(window.innerHeight * 0.22))
+        );
+        const slotHeightPx = Math.max(150, circlePx + 42);
+        const fontPx = Math.max(15, Math.min(30, Math.round(circlePx * 0.2)));
 
         [waitingRow, workingRow].forEach(rowEl => {
             rowEl.style.display = 'grid';
             rowEl.style.gridTemplateColumns = `repeat(${visibleSlotCount}, minmax(0, 1fr))`;
-            rowEl.style.gap = visibleSlotCount <= 12 ? '12px' : '8px';
-            rowEl.style.alignItems = 'stretch';
+            rowEl.style.gap = `${gapPx}px`;
+            rowEl.style.alignItems = 'center';
 
             Array.from(rowEl.children).forEach((slotEl, idx) => {
                 if (idx < visibleSlotCount) {
@@ -417,10 +434,13 @@ function applyTvLayout() {
 
                     const token = slotEl.querySelector('.tech-token');
                     if (token) {
-                        token.style.width = `${sizePx}px`;
-                        token.style.height = `${sizePx}px`;
-                        token.style.maxWidth = '92%';
-                        token.style.maxHeight = '85%';
+                        token.style.width = `${circlePx}px`;
+                        token.style.height = `${circlePx}px`;
+                        token.style.minWidth = `${circlePx}px`;
+                        token.style.minHeight = `${circlePx}px`;
+                        token.style.maxWidth = '100%';
+                        token.style.maxHeight = '100%';
+                        token.style.borderRadius = '50%';
                         token.style.fontSize = `${fontPx}px`;
                         token.style.display = 'flex';
                         token.style.alignItems = 'center';
