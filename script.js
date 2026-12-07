@@ -125,7 +125,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function saveBoardToSupabase() {
-        if (!supabaseClient || isApplyingRemoteUpdate) return;
+        if (!supabaseClient || isApplyingRemoteUpdate || isTvLocked) return;
 
         try {
             const { error } = await supabaseClient
@@ -148,7 +148,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function scheduleSaveBoard() {
-        if (isApplyingRemoteUpdate) return;
+        if (isApplyingRemoteUpdate || isTvLocked) return;
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveBoardToSupabase();
@@ -184,7 +184,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function commitBoardChange() {
         renderAll();
-        scheduleSaveBoard();
+        if (!isTvLocked) {
+            scheduleSaveBoard();
+        }
     }
 
     function cycleAptBars(tech) {
@@ -193,7 +195,31 @@ document.addEventListener('DOMContentLoaded', async () => {
         commitBoardChange();
     }
 
+    function hideNotWorkingSection(hide) {
+        const bankEl = document.getElementById('manager-bank');
+        if (!bankEl) return;
+
+        const sectionWrapper =
+            bankEl.closest('section, .bank-section, .not-working-section, .panel, .card') ||
+            (bankEl.parentElement && bankEl.parentElement.tagName !== 'BODY'
+                ? bankEl.parentElement
+                : bankEl);
+
+        sectionWrapper.style.display = hide ? 'none' : '';
+        bankEl.style.display = hide ? 'none' : '';
+
+        // Also hide an immediately preceding heading if the bank is a direct child of a main container
+        const prev = sectionWrapper.previousElementSibling;
+        if (prev && /NOT WORKING/i.test(prev.textContent || '')) {
+            prev.style.display = hide ? 'none' : '';
+        }
+    }
+
     function applyModeUI() {
+        if (isTvLocked) {
+            isEditor = false;
+        }
+
         document.body.classList.toggle('editor-mode', isEditor);
         document.body.classList.toggle('tv-view', isTvLocked);
 
@@ -211,35 +237,44 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!isEditor) {
             selectedTechId = null;
         }
+
+        hideNotWorkingSection(isTvLocked);
     }
 
     function hookUpHeaderButtons() {
         const modeBtn = document.getElementById('mode-toggle-btn');
         if (modeBtn) {
-            modeBtn.onclick = () => {
-                if (isTvLocked) return;
-                isEditor = !isEditor;
-                selectedTechId = null;
-                applyModeUI();
-                renderAll();
-            };
+            if (isTvLocked) {
+                modeBtn.remove();
+            } else {
+                modeBtn.onclick = () => {
+                    isEditor = !isEditor;
+                    selectedTechId = null;
+                    applyModeUI();
+                    renderAll();
+                };
+            }
         }
 
         const resetBtn = document.getElementById('reset-btn');
         if (resetBtn) {
-            resetBtn.onclick = () => {
-                if (!isEditor || isTvLocked) return;
-                if (confirm("Are you sure you want to reset the board? This will move all technicians back to the 'Not Working' bank for a new day.")) {
-                    boardState = boardState.map(t => ({
-                        ...t,
-                        section: 'bank',
-                        slot: null,
-                        aptMarks: 0
-                    }));
-                    selectedTechId = null;
-                    commitBoardChange();
-                }
-            };
+            if (isTvLocked) {
+                resetBtn.remove();
+            } else {
+                resetBtn.onclick = () => {
+                    if (!isEditor) return;
+                    if (confirm("Are you sure you want to reset the board? This will move all technicians back to the 'Not Working' bank for a new day.")) {
+                        boardState = boardState.map(t => ({
+                            ...t,
+                            section: 'bank',
+                            slot: null,
+                            aptMarks: 0
+                        }));
+                        selectedTechId = null;
+                        commitBoardChange();
+                    }
+                };
+            }
         }
     }
 
@@ -322,7 +357,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        // Find how many slots we actually need to show on TV (minimum 6 so empty/early morning boards still look balanced)
         const activeTechs = boardState.filter(
             t => t.section === 'waiting' || t.section === 'working'
         );
@@ -335,7 +369,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             Math.max(activeTechs.length, highestOccupiedSlot + 1, 6)
         );
 
-        // Force single horizontal row across the TV width with equal-width stretched slots
         [waitingRow, workingRow].forEach(rowEl => {
             rowEl.style.display = 'grid';
             rowEl.style.gridTemplateColumns = `repeat(${visibleSlotCount}, minmax(0, 1fr))`;
@@ -349,7 +382,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     const token = slotEl.querySelector('.tech-token');
                     if (token) {
-                        // Scale circle/pill and font size cleanly based on how many slots share the screen
                         const sizePx = visibleSlotCount <= 8 ? 115 : (visibleSlotCount <= 12 ? 96 : (visibleSlotCount <= 15 ? 80 : 66));
                         const fontPx = visibleSlotCount <= 8 ? 22 : (visibleSlotCount <= 12 ? 19 : (visibleSlotCount <= 15 ? 16 : 14));
                         token.style.width = `${sizePx}px`;
@@ -399,11 +431,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         applyModeUI();
-        renderBank();
+        if (!isTvLocked) {
+            renderBank();
+        }
         applyTvLayout();
     }
 
     function renderBank() {
+        if (isTvLocked) return;
         const bankElement = document.getElementById('manager-bank');
         if (!bankElement) return;
         bankElement.innerHTML = '';
@@ -565,6 +600,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function attachBankDrop() {
+        if (isTvLocked) return;
         const bankZone = document.getElementById('manager-bank');
         if (!bankZone) return;
         bankZone.ondragover = (e) => {
