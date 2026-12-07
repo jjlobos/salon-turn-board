@@ -332,7 +332,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         createSlots('working-row-track', 'working');
     }
 
-    function applyTvLayout() {
+function applyTvLayout() {
         const waitingRow = document.getElementById('waiting-row');
         const workingRow = document.getElementById('working-row-track');
         if (!waitingRow || !workingRow) return;
@@ -343,8 +343,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         ];
 
         if (!isTvLocked) {
+            document.body.style.minHeight = '';
+            document.body.style.display = '';
+            document.body.style.flexDirection = '';
+            document.body.style.justifyContent = '';
+
             allSlots.forEach(slotEl => {
                 slotEl.style.display = '';
+                slotEl.style.height = '';
+                slotEl.style.alignItems = '';
+                slotEl.style.justifyContent = '';
+
                 const token = slotEl.querySelector('.tech-token');
                 if (token) {
                     token.style.width = '';
@@ -356,6 +365,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             workingRow.style.display = '';
             return;
         }
+
+        // Vertically center the Waiting + Working sections on the TV screen
+        document.body.style.minHeight = '100vh';
+        document.body.style.display = 'flex';
+        document.body.style.flexDirection = 'column';
+        document.body.style.justifyContent = 'center';
 
         const activeTechs = boardState.filter(
             t => t.section === 'waiting' || t.section === 'working'
@@ -369,25 +384,47 @@ document.addEventListener('DOMContentLoaded', async () => {
             Math.max(activeTechs.length, highestOccupiedSlot + 1, 6)
         );
 
+        const slotHeightPx =
+            visibleSlotCount <= 8 ? 190 :
+            visibleSlotCount <= 10 ? 170 :
+            visibleSlotCount <= 14 ? 145 : 125;
+
+        const sizePx =
+            visibleSlotCount <= 8 ? 150 :
+            visibleSlotCount <= 10 ? 132 :
+            visibleSlotCount <= 14 ? 108 : 88;
+
+        const fontPx =
+            visibleSlotCount <= 8 ? 28 :
+            visibleSlotCount <= 10 ? 24 :
+            visibleSlotCount <= 14 ? 20 : 16;
+
         [waitingRow, workingRow].forEach(rowEl => {
             rowEl.style.display = 'grid';
             rowEl.style.gridTemplateColumns = `repeat(${visibleSlotCount}, minmax(0, 1fr))`;
-            rowEl.style.gap = visibleSlotCount <= 12 ? '10px' : '6px';
+            rowEl.style.gap = visibleSlotCount <= 12 ? '12px' : '8px';
+            rowEl.style.alignItems = 'stretch';
 
             Array.from(rowEl.children).forEach((slotEl, idx) => {
                 if (idx < visibleSlotCount) {
                     slotEl.style.display = 'flex';
+                    slotEl.style.flexDirection = 'column';
+                    slotEl.style.alignItems = 'center';
+                    slotEl.style.justifyContent = 'center';
+                    slotEl.style.height = `${slotHeightPx}px`;
                     slotEl.style.width = '100%';
                     slotEl.style.minWidth = '0';
 
                     const token = slotEl.querySelector('.tech-token');
                     if (token) {
-                        const sizePx = visibleSlotCount <= 8 ? 115 : (visibleSlotCount <= 12 ? 96 : (visibleSlotCount <= 15 ? 80 : 66));
-                        const fontPx = visibleSlotCount <= 8 ? 22 : (visibleSlotCount <= 12 ? 19 : (visibleSlotCount <= 15 ? 16 : 14));
                         token.style.width = `${sizePx}px`;
                         token.style.height = `${sizePx}px`;
                         token.style.maxWidth = '92%';
+                        token.style.maxHeight = '85%';
                         token.style.fontSize = `${fontPx}px`;
+                        token.style.display = 'flex';
+                        token.style.alignItems = 'center';
+                        token.style.justifyContent = 'center';
                     }
                 } else {
                     slotEl.style.display = 'none';
@@ -395,7 +432,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             });
         });
     }
-
+    
     function renderAll() {
         if (!document.getElementById('waiting-row')?.children.length || !document.getElementById('working-row-track')?.children.length) {
             buildTracks();
