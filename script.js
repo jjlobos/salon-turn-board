@@ -297,45 +297,71 @@ document.addEventListener('DOMContentLoaded', async () => {
         createSlots('working-row-track', 'working');
     }
 
-    function applyTvAutoScale() {
-        const boardContainer = document.querySelector('.board-container') || document.body;
+    function applyTvLayout() {
+        const waitingRow = document.getElementById('waiting-row');
+        const workingRow = document.getElementById('working-row-track');
+        if (!waitingRow || !workingRow) return;
+
+        const allSlots = [
+            ...Array.from(waitingRow.children),
+            ...Array.from(workingRow.children)
+        ];
+
         if (!isTvLocked) {
-            boardContainer.style.transformOrigin = '';
-            boardContainer.style.transform = '';
-            boardContainer.style.width = '';
-            document.documentElement.style.overflowX = '';
+            allSlots.forEach(slotEl => {
+                slotEl.style.display = '';
+                const token = slotEl.querySelector('.tech-token');
+                if (token) {
+                    token.style.width = '';
+                    token.style.height = '';
+                    token.style.fontSize = '';
+                }
+            });
+            waitingRow.style.display = '';
+            workingRow.style.display = '';
             return;
         }
 
+        // Find how many slots we actually need to show on TV (minimum 6 so empty/early morning boards still look balanced)
         const activeTechs = boardState.filter(
             t => t.section === 'waiting' || t.section === 'working'
         );
-        const activeCount = activeTechs.length;
-        const maxSlotIndex = activeTechs.reduce(
+        const highestOccupiedSlot = activeTechs.reduce(
             (maxIdx, t) => (typeof t.slot === 'number' && t.slot > maxIdx ? t.slot : maxIdx),
-            0
+            -1
+        );
+        const visibleSlotCount = Math.min(
+            SLOT_COUNT,
+            Math.max(activeTechs.length, highestOccupiedSlot + 1, 6)
         );
 
-        // Reset transform temporarily to measure true unscaled width
-        boardContainer.style.transform = '';
-        boardContainer.style.width = '';
-        const baseWidth = boardContainer.scrollWidth || window.innerWidth;
+        // Force single horizontal row across the TV width with equal-width stretched slots
+        [waitingRow, workingRow].forEach(rowEl => {
+            rowEl.style.display = 'grid';
+            rowEl.style.gridTemplateColumns = `repeat(${visibleSlotCount}, minmax(0, 1fr))`;
+            rowEl.style.gap = visibleSlotCount <= 12 ? '10px' : '6px';
 
-        let desiredScale = 1;
-        if (activeCount > 0 && activeCount <= 8 && maxSlotIndex <= 10) {
-            desiredScale = 1.15;
-        } else if (activeCount <= 14 && maxSlotIndex <= 14) {
-            desiredScale = 1.08;
-        }
+            Array.from(rowEl.children).forEach((slotEl, idx) => {
+                if (idx < visibleSlotCount) {
+                    slotEl.style.display = 'flex';
+                    slotEl.style.width = '100%';
+                    slotEl.style.minWidth = '0';
 
-        // Prevent horizontal clipping by fitting inside viewport width
-        const maxFitScale = Math.min(1.2, (window.innerWidth - 16) / Math.max(baseWidth, 1));
-        const finalScale = Math.max(0.7, Math.min(desiredScale, maxFitScale));
-
-        document.documentElement.style.overflowX = 'hidden';
-        boardContainer.style.transformOrigin = 'top left';
-        boardContainer.style.transform = finalScale !== 1 ? `scale(${finalScale.toFixed(3)})` : '';
-        boardContainer.style.width = finalScale !== 1 ? `${(100 / finalScale).toFixed(2)}%` : '';
+                    const token = slotEl.querySelector('.tech-token');
+                    if (token) {
+                        // Scale circle/pill and font size cleanly based on how many slots share the screen
+                        const sizePx = visibleSlotCount <= 8 ? 115 : (visibleSlotCount <= 12 ? 96 : (visibleSlotCount <= 15 ? 80 : 66));
+                        const fontPx = visibleSlotCount <= 8 ? 22 : (visibleSlotCount <= 12 ? 19 : (visibleSlotCount <= 15 ? 16 : 14));
+                        token.style.width = `${sizePx}px`;
+                        token.style.height = `${sizePx}px`;
+                        token.style.maxWidth = '92%';
+                        token.style.fontSize = `${fontPx}px`;
+                    }
+                } else {
+                    slotEl.style.display = 'none';
+                }
+            });
+        });
     }
 
     function renderAll() {
@@ -374,7 +400,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         applyModeUI();
         renderBank();
-        applyTvAutoScale();
+        applyTvLayout();
     }
 
     function renderBank() {
@@ -563,10 +589,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             } catch (_) {}
         };
     }
-
-    window.addEventListener('resize', () => {
-        if (isTvLocked) applyTvAutoScale();
-    });
 
     hookUpHeaderButtons();
     buildTracks();
