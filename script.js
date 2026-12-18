@@ -22,6 +22,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     let isEditor = !isTvLocked;
     const SLOT_COUNT = 20;
+    const MAX_HISTORY = 60;
 
     const baseRoster = [
         { id: "alyssa", name: "Alyssa", skill: "yellow" },
@@ -48,6 +49,78 @@ document.addEventListener('DOMContentLoaded', async () => {
         ...baseRoster.filter(t => t.skill === 'yellow').sort((a, b) => a.name.localeCompare(b.name)),
         ...baseRoster.filter(t => t.skill === 'red').sort((a, b) => a.name.localeCompare(b.name))
     ];
+
+    function cloneState(state) {
+        return JSON.parse(JSON.stringify(state));
+    }
+
+    function todayKey() {
+        const d = new Date();
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
+    function formatTimestamp(date = new Date()) {
+        return date.toLocaleTimeString('en-US', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true
+        });
+    }
+
+    function formatLocation(section, slot) {
+        if (section === 'bank' || slot === null || slot === undefined) return 'Not Working';
+        return `${section === 'waiting' ? 'Waiting' : 'Working'} (Slot ${slot + 1})`;
+    }
+
+    // Daily Timestamped Turn Log (localStorage)
+    const LOG_STORAGE_KEY = `turn_log_${SALON_ID}_${todayKey()}`;
+    let turnLog = [];
+    try {
+        const savedLog = localStorage.getItem(LOG_STORAGE_KEY);
+        if (savedLog) turnLog = JSON.parse(savedLog) || [];
+    } catch (_) {
+        turnLog = [];
+    }
+
+    function saveLog() {
+        if (isTvLocked) return;
+        try {
+            localStorage.setItem(LOG_STORAGE_KEY, JSON.stringify(turnLog));
+        } catch (_) {}
+    }
+
+    function recordLogEvent({ action, techName, from, to }) {
+        if (isTvLocked) return;
+        turnLog.push({
+            timestamp: formatTimestamp(),
+            iso: new Date().toISOString(),
+            action,
+            techName: techName || '—',
+            from: from || '—',
+            to: to || '—'
+        });
+        saveLog();
+    }
+
+    function archiveCurrentLog() {
+        if (isTvLocked || turnLog.length === 0) return;
+        const archiveKey = `turn_log_archive_${SALON_ID}`;
+        try {
+            const existing = JSON.parse(localStorage.getItem(archiveKey) || '[]');
+            existing.push({
+                date: todayKey(),
+                archivedAt: new Date().toISOString(),
+                events: turnLog
+            });
+            localStorage.setItem(archiveKey, JSON.stringify(existing.slice(-30)));
+        } catch (_) {}
+        turnLog = [];
+        saveLog();
+    }
 
     function createDefaultBoardState() {
         return staffRoster.map((tech, idx) => ({
@@ -92,9 +165,44 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     let boardState = createDefaultBoardState();
+    let undoStack = [];
+    let redoStack = [];
     let selectedTechId = null;
     let isApplyingRemoteUpdate = false;
     let saveTimer = null;
+
+    function pushUndoSnapshot() {
+        if (isTvLocked || isApplyingRemoteUpdate) return;
+        undoStack.push(cloneState(boardState));
+        if (undoStack.length > MAX_HISTORY) undoStack.shift();
+        redoStack = [];
+        updateUndoRedoButtons();
+    }
+
+    function updateUndoRedoButtons() {
+        const undoBtn = document.getElementById('undo-btn');
+        const redoBtn = document.getElementById('redo-btn');
+        if (undoBtn) undoBtn.disabled = undoStack.length === 0 || !isEditor;
+        if (redoBtn) redoBtn.disabled = redoStack.length === 0 || !isEditor;
+    }
+
+    function performUndo() {
+        if (!isEditor || undoStack.length === 0) return;
+        redoStack.push(cloneState(boardState));
+        boardState = undoStack.pop();
+        selectedTechId = null;
+        recordLogEvent({ action: 'Undo', techName: 'Board', from: 'Current', to: 'Previous State' });
+        commitBoardChange();
+    }
+
+    function performRedo() {
+        if (!isEditor || redoStack.length === 0) return;
+        undoStack.push(cloneState(boardState));
+        boardState = redoStack.pop();
+        selectedTechId = null;
+        recordLogEvent({ action: 'Redo', techName: 'Board', from: 'Previous State', to: 'Restored State' });
+        commitBoardChange();
+    }
 
     async function loadBoardFromSupabase() {
         if (!supabaseClient) return;
@@ -184,34 +292,30 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function commitBoardChange() {
         renderAll();
+        updateUndoRedoButtons();
         if (!isTvLocked) {
             scheduleSaveBoard();
         }
     }
 
     function cycleAptBars(tech) {
+        pushUndoSnapshot();
+        const prev = tech.aptMarks;
         tech.aptMarks = (tech.aptMarks + 1) % 3;
+        recordLogEvent({
+            action: 'Apt Bar',
+            techName: tech.name,
+            from: `${prev} bar(s)`,
+            to: `${tech.aptMarks} bar(s)`
+        });
         selectedTechId = null;
         commitBoardChange();
     }
 
     function hideNotWorkingSection(hide) {
-        const bankEl = document.getElementById('manager-bank');
-        if (!bankEl) return;
-
-        const sectionWrapper =
-            bankEl.closest('section, .bank-section, .not-working-section, .panel, .card') ||
-            (bankEl.parentElement && bankEl.parentElement.tagName !== 'BODY'
-                ? bankEl.parentElement
-                : bankEl);
-
-        sectionWrapper.style.display = hide ? 'none' : '';
-        bankEl.style.display = hide ? 'none' : '';
-
-        // Also hide an immediately preceding heading if the bank is a direct child of a main container
-        const prev = sectionWrapper.previousElementSibling;
-        if (prev && /NOT WORKING/i.test(prev.textContent || '')) {
-            prev.style.display = hide ? 'none' : '';
+        const bankSection = document.getElementById('bank-section');
+        if (bankSection) {
+            bankSection.style.display = hide ? 'none' : '';
         }
     }
 
@@ -225,6 +329,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const modeBtn = document.getElementById('mode-toggle-btn');
         const resetBtn = document.getElementById('reset-btn');
+        const undoBtn = document.getElementById('undo-btn');
+        const redoBtn = document.getElementById('redo-btn');
+        const logBtn = document.getElementById('log-btn');
 
         if (modeBtn) {
             modeBtn.innerText = isEditor ? 'Mode: Editor' : 'Mode: Viewer';
@@ -234,11 +341,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (resetBtn) {
             resetBtn.style.display = (!isTvLocked && isEditor) ? 'inline-block' : 'none';
         }
+        if (undoBtn) {
+            undoBtn.style.display = (!isTvLocked && isEditor) ? 'inline-block' : 'none';
+        }
+        if (redoBtn) {
+            redoBtn.style.display = (!isTvLocked && isEditor) ? 'inline-block' : 'none';
+        }
+        if (logBtn) {
+            logBtn.style.display = isTvLocked ? 'none' : 'inline-block';
+        }
         if (!isEditor) {
             selectedTechId = null;
         }
 
         hideNotWorkingSection(isTvLocked);
+        updateUndoRedoButtons();
     }
 
     function hookUpHeaderButtons() {
@@ -256,6 +373,24 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
+        const undoBtn = document.getElementById('undo-btn');
+        if (undoBtn) {
+            if (isTvLocked) undoBtn.remove();
+            else undoBtn.onclick = performUndo;
+        }
+
+        const redoBtn = document.getElementById('redo-btn');
+        if (redoBtn) {
+            if (isTvLocked) redoBtn.remove();
+            else redoBtn.onclick = performRedo;
+        }
+
+        const logBtn = document.getElementById('log-btn');
+        if (logBtn) {
+            if (isTvLocked) logBtn.remove();
+            else logBtn.onclick = () => openLogModal('summary');
+        }
+
         const resetBtn = document.getElementById('reset-btn');
         if (resetBtn) {
             if (isTvLocked) {
@@ -263,7 +398,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else {
                 resetBtn.onclick = () => {
                     if (!isEditor) return;
-                    if (confirm("Are you sure you want to reset the board? This will move all technicians back to the 'Not Working' bank for a new day.")) {
+                    if (confirm("Are you sure you want to reset the board? Today's timestamped turn log will be archived, and all technicians will move back to 'Not Working'.")) {
+                        pushUndoSnapshot();
+                        archiveCurrentLog();
                         boardState = boardState.map(t => ({
                             ...t,
                             section: 'bank',
@@ -271,12 +408,262 @@ document.addEventListener('DOMContentLoaded', async () => {
                             aptMarks: 0
                         }));
                         selectedTechId = null;
+                        recordLogEvent({ action: 'Reset Board', techName: 'All', from: 'Active', to: 'Not Working' });
                         commitBoardChange();
                     }
                 };
             }
         }
     }
+
+    // --- Turn Log Modal ---
+    let currentLogTab = 'summary';
+
+    function computeTechSummary() {
+        const summary = new Map();
+        turnLog.forEach(ev => {
+            if (!ev.techName || ev.techName === 'Board' || ev.techName === 'All') return;
+            if (!summary.has(ev.techName)) {
+                summary.set(ev.techName, {
+                    name: ev.techName,
+                    turns: 0,
+                    firstCheckIn: '—',
+                    lastClockOut: '—'
+                });
+            }
+            const row = summary.get(ev.techName);
+            if (ev.action === 'Checked In' && row.firstCheckIn === '—') {
+                row.firstCheckIn = ev.timestamp;
+            }
+            if (ev.action === 'Started Turn') {
+                row.turns += 1;
+            }
+            if (ev.action === 'Clocked Out') {
+                row.lastClockOut = ev.timestamp;
+            }
+        });
+        return Array.from(summary.values()).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    function renderLogModal() {
+        const body = document.getElementById('log-modal-body');
+        const title = document.getElementById('log-modal-title');
+        const tabSummary = document.getElementById('log-tab-summary');
+        const tabEvents = document.getElementById('log-tab-events');
+        if (!body) return;
+
+        if (title) title.innerText = `Daily Turn Log — ${todayKey()}`;
+        if (tabSummary && tabEvents) {
+            tabSummary.className = currentLogTab === 'summary' ? 'btn-mode' : 'btn-history';
+            tabEvents.className = currentLogTab === 'events' ? 'btn-mode' : 'btn-history';
+        }
+
+        if (turnLog.length === 0) {
+            body.innerHTML = `<div class="log-empty">No moves recorded yet today.</div>`;
+            return;
+        }
+
+        if (currentLogTab === 'summary') {
+            const rows = computeTechSummary();
+            body.innerHTML = `
+                <table class="log-table">
+                    <thead>
+                        <tr>
+                            <th>Technician</th>
+                            <th>Turns Started</th>
+                            <th>First Check-In</th>
+                            <th>Last Clock-Out</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rows.map(r => `
+                            <tr>
+                                <td><strong>${r.name}</strong></td>
+                                <td>${r.turns}</td>
+                                <td>${r.firstCheckIn}</td>
+                                <td>${r.lastClockOut}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            `;
+        } else {
+            const reversed = [...turnLog].reverse();
+            body.innerHTML = `
+                <table class="log-table">
+                    <thead>
+                        <tr>
+                            <th>Timestamp</th>
+                            <th>Action</th>
+                            <th>Tech</th>
+                            <th>From</th>
+                            <th>To</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${reversed.map(ev => `
+                            <tr>
+                                <td><code>${ev.timestamp}</code></td>
+                                <td>${ev.action}</td>
+                                <td><strong>${ev.techName}</strong></td>
+                                <td>${ev.from}</td>
+                                <td>${ev.to}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            `;
+        }
+    }
+
+    function openLogModal(tab = 'summary') {
+        const modal = document.getElementById('log-modal');
+        if (!modal) return;
+        currentLogTab = tab;
+        renderLogModal();
+        modal.hidden = false;
+    }
+
+    function hookUpLogModal() {
+        const modal = document.getElementById('log-modal');
+        const closeBtn = document.getElementById('log-close-btn');
+        const tabSummary = document.getElementById('log-tab-summary');
+        const tabEvents = document.getElementById('log-tab-events');
+        const copyBtn = document.getElementById('log-copy-btn');
+        const csvBtn = document.getElementById('log-csv-btn');
+
+        if (closeBtn && modal) closeBtn.onclick = () => { modal.hidden = true; };
+        if (modal) {
+            modal.onclick = (e) => {
+                if (e.target === modal) modal.hidden = true;
+            };
+        }
+        if (tabSummary) tabSummary.onclick = () => { currentLogTab = 'summary'; renderLogModal(); };
+        if (tabEvents) tabEvents.onclick = () => { currentLogTab = 'events'; renderLogModal(); };
+
+        if (copyBtn) {
+            copyBtn.onclick = async () => {
+                const lines = turnLog.map(ev => `${ev.timestamp} | ${ev.action} | ${ev.techName} | ${ev.from} -> ${ev.to}`);
+                const text = lines.join('\n') || 'No events recorded yet.';
+                try {
+                    await navigator.clipboard.writeText(text);
+                    copyBtn.innerText = 'Copied!';
+                    setTimeout(() => { copyBtn.innerText = 'Copy Summary'; }, 1400);
+                } catch (_) {
+                    alert(text);
+                }
+            };
+        }
+
+        if (csvBtn) {
+            csvBtn.onclick = () => {
+                const header = 'Timestamp,Action,Tech,From,To\n';
+                const rows = turnLog.map(ev =>
+                    `"${ev.timestamp}","${ev.action}","${ev.techName}","${ev.from}","${ev.to}"`
+                ).join('\n');
+                const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `salon-turn-log-${SALON_ID}-${todayKey()}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+            };
+        }
+    }
+
+    // --- Pointer / Touch Drag-and-Drop (Works for Finger + Mouse) ---
+    let activeDrag = null;
+    let suppressNextClick = false;
+
+    function clearDragHighlights() {
+        document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+    }
+
+    function attachPointerDrag(el, tech) {
+        el.addEventListener('pointerdown', (e) => {
+            if (!isEditor || (e.pointerType === 'mouse' && e.button !== 0)) return;
+            activeDrag = {
+                techId: tech.id,
+                techName: tech.name,
+                skill: tech.skill,
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                started: false,
+                ghost: null
+            };
+        });
+    }
+
+    window.addEventListener('pointermove', (e) => {
+        if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+        const dx = e.clientX - activeDrag.startX;
+        const dy = e.clientY - activeDrag.startY;
+
+        if (!activeDrag.started && Math.hypot(dx, dy) > 8) {
+            activeDrag.started = true;
+            const ghost = document.createElement('div');
+            ghost.className = `drag-ghost ${activeDrag.skill}`;
+            ghost.innerText = activeDrag.techName;
+            document.body.appendChild(ghost);
+            activeDrag.ghost = ghost;
+        }
+
+        if (activeDrag.started && activeDrag.ghost) {
+            activeDrag.ghost.style.left = `${e.clientX}px`;
+            activeDrag.ghost.style.top = `${e.clientY}px`;
+
+            clearDragHighlights();
+            const target = document.elementFromPoint(e.clientX, e.clientY);
+            const slotEl = target ? target.closest('.slot') : null;
+            const bankEl = target ? target.closest('#bank-section, #manager-bank') : null;
+
+            if (slotEl) {
+                slotEl.classList.add('drag-over');
+            } else if (bankEl) {
+                document.getElementById('bank-section')?.classList.add('drag-over');
+            }
+        }
+    });
+
+    function finishPointerDrag(e) {
+        if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+
+        const drag = activeDrag;
+        activeDrag = null;
+
+        if (drag.ghost) drag.ghost.remove();
+        clearDragHighlights();
+
+        if (!drag.started) return;
+
+        suppressNextClick = true;
+        setTimeout(() => { suppressNextClick = false; }, 120);
+
+        const dropTarget = document.elementFromPoint(e.clientX, e.clientY);
+        const slotEl = dropTarget ? dropTarget.closest('.slot') : null;
+        const bankEl = dropTarget ? dropTarget.closest('#bank-section, #manager-bank') : null;
+
+        if (slotEl) {
+            const section = slotEl.dataset.section;
+            const slotIdx = parseInt(slotEl.dataset.slot, 10);
+            if (!Number.isNaN(slotIdx)) {
+                moveTechToColumn(drag.techId, section, slotIdx);
+                selectedTechId = null;
+                commitBoardChange();
+            }
+        } else if (bankEl) {
+            moveTechToBank(drag.techId);
+            selectedTechId = null;
+            commitBoardChange();
+        }
+    }
+
+    window.addEventListener('pointerup', finishPointerDrag);
+    window.addEventListener('pointercancel', finishPointerDrag);
 
     function buildTracks() {
         const createSlots = (containerId, sectionName) => {
@@ -296,32 +683,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 slot.appendChild(num);
 
                 slot.onclick = () => {
-                    if (!isEditor) return;
+                    if (!isEditor || suppressNextClick) return;
                     if (selectedTechId) {
                         moveTechToColumn(selectedTechId, sectionName, i);
                         selectedTechId = null;
                         commitBoardChange();
                     }
-                };
-
-                slot.ondragover = (e) => {
-                    if (!isEditor) return;
-                    e.preventDefault();
-                    slot.classList.add('drag-over');
-                };
-                slot.ondragleave = () => slot.classList.remove('drag-over');
-                slot.ondrop = (e) => {
-                    if (!isEditor) return;
-                    e.preventDefault();
-                    slot.classList.remove('drag-over');
-                    try {
-                        const data = JSON.parse(e.dataTransfer.getData('text/plain'));
-                        if (data.techId) {
-                            moveTechToColumn(data.techId, sectionName, i);
-                            selectedTechId = null;
-                            commitBoardChange();
-                        }
-                    } catch (_) {}
                 };
 
                 container.appendChild(slot);
@@ -332,7 +699,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         createSlots('working-row-track', 'working');
     }
 
-function applyTvLayout() {
+    function applyTvLayout() {
         const waitingRow = document.getElementById('waiting-row');
         const workingRow = document.getElementById('working-row-track');
         if (!waitingRow || !workingRow) return;
@@ -408,7 +775,6 @@ function applyTvLayout() {
         const rowWidth = waitingRow.clientWidth || window.innerWidth || 1280;
         const estimatedSlotWidth = (rowWidth - gapPx * (visibleSlotCount - 1)) / visibleSlotCount;
 
-        // Keep width === height so it stays a true circle (never an oval) while filling the slot and growing taller
         const circlePx = Math.max(
             56,
             Math.min(Math.floor(estimatedSlotWidth * 0.86), Math.floor(window.innerHeight * 0.22))
@@ -452,7 +818,7 @@ function applyTvLayout() {
             });
         });
     }
-    
+
     function renderAll() {
         if (!document.getElementById('waiting-row')?.children.length || !document.getElementById('working-row-track')?.children.length) {
             buildTracks();
@@ -483,8 +849,17 @@ function applyTvLayout() {
             }
         });
 
+        const selectedTech = selectedTechId ? boardState.find(t => t.id === selectedTechId) : null;
         if (isEditor && selectedTechId) {
             document.querySelectorAll('.slot').forEach(slotEl => slotEl.classList.add('target-ready'));
+        }
+
+        const bankSection = document.getElementById('bank-section');
+        if (bankSection) {
+            bankSection.classList.toggle(
+                'bank-target-ready',
+                Boolean(isEditor && selectedTech && selectedTech.section !== 'bank')
+            );
         }
 
         applyModeUI();
@@ -509,18 +884,18 @@ function applyTvLayout() {
             el.className = `tech-bank-item ${tech.skill}`;
             if (selectedTechId === tech.id) el.classList.add('selected');
             el.innerText = tech.name;
-            el.draggable = isEditor;
+
+            attachPointerDrag(el, tech);
 
             el.onclick = (e) => {
                 e.stopPropagation();
-                if (!isEditor) return;
+                if (!isEditor || suppressNextClick) return;
 
+                // If an active tech from Waiting/Working is selected, tapping inside Not Working clocks them out
                 if (selectedTechId && selectedTechId !== tech.id) {
                     const active = boardState.find(t => t.id === selectedTechId);
                     if (active && active.section !== 'bank') {
-                        active.section = 'bank';
-                        active.slot = null;
-                        packAllActiveColumns();
+                        moveTechToBank(active.id);
                         selectedTechId = null;
                         commitBoardChange();
                         return;
@@ -533,9 +908,7 @@ function applyTvLayout() {
                 } else {
                     const activeCount = boardState.filter(t => t.section !== 'bank').length;
                     if (activeCount < SLOT_COUNT) {
-                        tech.section = 'waiting';
-                        tech.slot = activeCount;
-                        packAllActiveColumns();
+                        moveTechToColumn(tech.id, 'waiting', activeCount);
                         selectedTechId = null;
                         commitBoardChange();
                     } else {
@@ -543,11 +916,6 @@ function applyTvLayout() {
                         renderAll();
                     }
                 }
-            };
-
-            el.ondragstart = (e) => {
-                if (!isEditor) return;
-                e.dataTransfer.setData('text/plain', JSON.stringify({ techId: tech.id }));
             };
 
             const hint = document.createElement('div');
@@ -564,11 +932,12 @@ function applyTvLayout() {
         token.className = `tech-token ${tech.skill}`;
         if (selectedTechId === tech.id) token.classList.add('selected');
         token.innerText = tech.name;
-        token.draggable = isEditor;
+
+        attachPointerDrag(token, tech);
 
         token.onclick = (e) => {
             e.stopPropagation();
-            if (!isEditor) return;
+            if (!isEditor || suppressNextClick) return;
             selectedTechId = selectedTechId === tech.id ? null : tech.id;
             renderAll();
         };
@@ -588,7 +957,7 @@ function applyTvLayout() {
 
         const hint = document.createElement('div');
         hint.className = 'token-hint';
-        hint.innerText = 'CLICK: MOVE / 2x OR R-CLICK: APT';
+        hint.innerText = 'TAP: MOVE / 2x OR R-CLICK: APT';
         token.appendChild(hint);
 
         if (tech.aptMarks > 0) {
@@ -601,11 +970,6 @@ function applyTvLayout() {
             }
             token.appendChild(bars);
         }
-
-        token.ondragstart = (e) => {
-            if (!isEditor) return;
-            e.dataTransfer.setData('text/plain', JSON.stringify({ techId: tech.id }));
-        };
 
         return token;
     }
@@ -625,69 +989,98 @@ function applyTvLayout() {
         });
     }
 
+    function moveTechToBank(techId) {
+        const tech = boardState.find(t => t.id === techId);
+        if (!tech || tech.section === 'bank') return;
+        pushUndoSnapshot();
+        const fromLabel = formatLocation(tech.section, tech.slot);
+        tech.section = 'bank';
+        tech.slot = null;
+        packAllActiveColumns();
+        recordLogEvent({
+            action: 'Clocked Out',
+            techName: tech.name,
+            from: fromLabel,
+            to: 'Not Working'
+        });
+    }
+
     function moveTechToColumn(techId, targetSection, targetColumn) {
         const movingTech = boardState.find(t => t.id === techId);
         if (!movingTech) return;
 
-        const wasActive = movingTech.section === 'waiting' || movingTech.section === 'working';
-        const currentColumn = movingTech.slot;
+        const fromSection = movingTech.section;
+        const fromSlot = movingTech.slot;
+        const fromLabel = formatLocation(fromSection, fromSlot);
 
-        if (wasActive && currentColumn === targetColumn) {
+        pushUndoSnapshot();
+
+        const wasActive = fromSection === 'waiting' || fromSection === 'working';
+        if (wasActive && fromSlot === targetColumn) {
             movingTech.section = targetSection;
             packAllActiveColumns();
-            return;
+        } else {
+            const othersInLine = boardState
+                .filter(t => t.id !== techId && (t.section === 'waiting' || t.section === 'working'))
+                .sort((a, b) => a.slot - b.slot);
+
+            const insertIdx = Math.max(0, Math.min(targetColumn, othersInLine.length));
+            movingTech.section = targetSection;
+            othersInLine.splice(insertIdx, 0, movingTech);
+
+            othersInLine.forEach((tech, idx) => {
+                if (idx < SLOT_COUNT) {
+                    tech.slot = idx;
+                } else {
+                    tech.section = 'bank';
+                    tech.slot = null;
+                }
+            });
         }
 
-        const othersInLine = boardState
-            .filter(t => t.id !== techId && (t.section === 'waiting' || t.section === 'working'))
-            .sort((a, b) => a.slot - b.slot);
+        const toLabel = formatLocation(movingTech.section, movingTech.slot);
+        let action = 'Moved';
+        if (fromSection === 'bank' && movingTech.section !== 'bank') {
+            action = 'Checked In';
+        } else if (fromSection === 'waiting' && movingTech.section === 'working') {
+            action = 'Started Turn';
+        } else if (fromSection === 'working' && movingTech.section === 'waiting') {
+            action = 'Finished Turn';
+        }
 
-        const insertIdx = Math.max(0, Math.min(targetColumn, othersInLine.length));
-        movingTech.section = targetSection;
-        othersInLine.splice(insertIdx, 0, movingTech);
+        recordLogEvent({
+            action,
+            techName: movingTech.name,
+            from: fromLabel,
+            to: toLabel
+        });
+    }
 
-        othersInLine.forEach((tech, idx) => {
-            if (idx < SLOT_COUNT) {
-                tech.slot = idx;
-            } else {
-                tech.section = 'bank';
-                tech.slot = null;
+    function attachBankTap() {
+        if (isTvLocked) return;
+        const bankSection = document.getElementById('bank-section');
+        if (!bankSection) return;
+
+        // Tapping anywhere in the "Not Working Today" box clocks out the selected tech
+        bankSection.addEventListener('click', (e) => {
+            if (!isEditor || suppressNextClick) return;
+            if (!selectedTechId) return;
+            const active = boardState.find(t => t.id === selectedTechId);
+            if (active && active.section !== 'bank') {
+                e.stopPropagation();
+                moveTechToBank(active.id);
+                selectedTechId = null;
+                commitBoardChange();
             }
         });
     }
 
-    function attachBankDrop() {
-        if (isTvLocked) return;
-        const bankZone = document.getElementById('manager-bank');
-        if (!bankZone) return;
-        bankZone.ondragover = (e) => {
-            if (!isEditor) return;
-            e.preventDefault();
-        };
-        bankZone.ondrop = (e) => {
-            if (!isEditor) return;
-            e.preventDefault();
-            try {
-                const data = JSON.parse(e.dataTransfer.getData('text/plain'));
-                if (data.techId) {
-                    const tech = boardState.find(t => t.id === data.techId);
-                    if (tech && tech.section !== 'bank') {
-                        tech.section = 'bank';
-                        tech.slot = null;
-                        packAllActiveColumns();
-                    }
-                    selectedTechId = null;
-                    commitBoardChange();
-                }
-            } catch (_) {}
-        };
-    }
-
     hookUpHeaderButtons();
+    hookUpLogModal();
     buildTracks();
     applyModeUI();
     renderAll();
-    attachBankDrop();
+    attachBankTap();
 
     await loadBoardFromSupabase();
     subscribeToRealtimeBoard();
