@@ -12,25 +12,47 @@
         <div class="header-left">
             <h1>SALON TURN BOARD</h1>
             <button class="btn-mode" id="mode-toggle-btn" type="button">Mode: Editor</button>
+            <button class="btn-history" id="undo-btn" type="button" disabled>Undo</button>
+            <button class="btn-history" id="redo-btn" type="button" disabled>Redo</button>
+            <button class="btn-log" id="log-btn" type="button">Turn Log</button>
             <button class="btn-reset" id="reset-btn" type="button">Reset Board</button>
         </div>
         <div style="font-size: 14px; font-weight: 700;" id="current-date"></div>
     </header>
 
-    <div class="board-container">
-        <div>
-            <div class="section-title">⏱️ 1. Waiting</div>
-            <div class="slots-row" id="waiting-row"></div>
-        </div>
+    <div class="board-container" id="board-container">
+        <div class="active-rows-group" id="active-rows-group">
+            <div>
+                <div class="section-title">⏱️ 1. Waiting</div>
+                <div class="slots-row" id="waiting-row"></div>
+            </div>
 
-        <div>
-            <div class="section-title">💅 2. Working</div>
-            <div class="slots-row" id="working-row-track"></div>
+            <div>
+                <div class="section-title">💅 2. Working</div>
+                <div class="slots-row" id="working-row-track"></div>
+            </div>
         </div>
 
         <div class="setup-bank" id="bank-section">
             <div class="section-title">🗄️ 3. Not Working Today</div>
             <div class="bank-tokens" id="manager-bank"></div>
+        </div>
+    </div>
+
+    <!-- Timestamped Daily Turn Log Modal -->
+    <div class="log-modal-backdrop" id="log-modal" hidden>
+        <div class="log-modal">
+            <div class="log-modal-header">
+                <h2 id="log-modal-title">Daily Turn Log</h2>
+                <button class="btn-cancel-select" id="log-close-btn" type="button">Close</button>
+            </div>
+            <div class="log-modal-actions">
+                <button class="btn-mode" id="log-tab-summary" type="button">Tech Totals</button>
+                <button class="btn-history" id="log-tab-events" type="button">Full Timeline</button>
+                <button class="btn-history" id="log-copy-btn" type="button">Copy Summary</button>
+                <button class="btn-history" id="log-csv-btn" type="button">Download CSV</button>
+            </div>
+            <div class="log-modal-body" id="log-modal-body"></div>
         </div>
     </div>
 
