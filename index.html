@@ -10,49 +10,102 @@
 <body>
     <header>
         <div class="header-left">
-            <h1>SALON TURN BOARD</h1>
+            <div class="brand-group">
+                <h1>SALON TURN BOARD</h1>
+                <div class="salon-subtitle" id="salon-title-display">Venetian Nail Spa — Perkins Rowe</div>
+            </div>
             <button class="btn-mode" id="mode-toggle-btn" type="button">Mode: Editor</button>
             <button class="btn-history" id="undo-btn" type="button" disabled>Undo</button>
             <button class="btn-history" id="redo-btn" type="button" disabled>Redo</button>
-            <button class="btn-log" id="log-btn" type="button">Turn Log</button>
+            <button class="btn-notify" id="notify-btn" type="button">Notify</button>
             <button class="btn-reset" id="reset-btn" type="button">Reset Board</button>
         </div>
-        <div style="font-size: 14px; font-weight: 700;" id="current-date"></div>
+        <div class="header-right" id="current-date"></div>
     </header>
 
     <div class="board-container" id="board-container">
+        <!-- Top Tracks Section: Compact (~20% screen height) -->
         <div class="active-rows-group" id="active-rows-group">
-            <div>
-                <div class="section-title">⏱️ 1. Waiting</div>
+            <div class="track-wrapper">
+                <div class="section-title">WAITING</div>
                 <div class="slots-row" id="waiting-row"></div>
             </div>
 
-            <div>
-                <div class="section-title">💅 2. Working</div>
+            <div class="track-wrapper">
+                <div class="section-title">WORKING</div>
                 <div class="slots-row" id="working-row-track"></div>
             </div>
         </div>
 
-        <div class="setup-bank" id="bank-section">
-            <div class="section-title">🗄️ 3. Not Working Today</div>
-            <div class="bank-tokens" id="manager-bank"></div>
-        </div>
-    </div>
+        <!-- Bottom Split Panel (Services on Left, Turn Log on Right) -->
+        <div class="bottom-split-panel" id="bottom-split-panel">
+            <!-- Left Side: Services + Not Working Today -->
+            <div class="panel-card services-card">
+                <div class="panel-header">
+                    <span class="panel-title">SERVICES</span>
+                    <span class="panel-subtitle" id="selected-tech-banner">Select tech to apply services</span>
+                </div>
+                
+                <div class="services-grid">
+                    <div class="service-row">
+                        <button type="button" class="btn-svc" data-code="GM">GM</button>
+                        <button type="button" class="btn-svc" data-code="BM">BM</button>
+                        <button type="button" class="btn-svc" data-code="VM">VM</button>
+                        <button type="button" class="btn-svc" data-code="SeaM">SeaM</button>
+                    </div>
+                    <div class="service-row">
+                        <button type="button" class="btn-svc" data-code="BP">BP</button>
+                        <button type="button" class="btn-svc" data-code="VP">VP</button>
+                        <button type="button" class="btn-svc" data-code="VolP">VolP</button>
+                        <button type="button" class="btn-svc" data-code="SeaP">SeaP</button>
+                    </div>
+                    <div class="service-row">
+                        <button type="button" class="btn-svc" data-code="FS">FS</button>
+                        <button type="button" class="btn-svc" data-code="Acr Fill">Acr Fill</button>
+                        <button type="button" class="btn-svc" data-code="Gel X">Gel X</button>
+                        <button type="button" class="btn-svc" data-code="BG">BG</button>
+                        <button type="button" class="btn-svc" data-code="BG/GelX Fill">BG/GelX Fill</button>
+                        <button type="button" class="btn-svc" data-code="Dip">Dip</button>
+                    </div>
+                    <div class="service-row">
+                        <button type="button" class="btn-svc" data-code="HP">HP</button>
+                        <button type="button" class="btn-svc" data-code="FP">FP</button>
+                        <button type="button" class="btn-svc" data-code="CD+File">CD+File</button>
+                        <button type="button" class="btn-svc" data-code="Wax">Wax</button>
+                        <button type="button" class="btn-svc" data-code="HPGel">HPGel</button>
+                        <button type="button" class="btn-svc" data-code="FPGel">FPGel</button>
+                        <button type="button" class="btn-svc" data-code="Wax over $30">Wax over $30</button>
+                    </div>
+                </div>
 
-    <!-- Timestamped Daily Turn Log Modal -->
-    <div class="log-modal-backdrop" id="log-modal" hidden>
-        <div class="log-modal">
-            <div class="log-modal-header">
-                <h2 id="log-modal-title">Daily Turn Log</h2>
-                <button class="btn-cancel-select" id="log-close-btn" type="button">Close</button>
+                <div class="bank-section" id="bank-section">
+                    <div class="section-title">NOT WORKING TODAY</div>
+                    <div class="bank-tokens" id="manager-bank"></div>
+                </div>
             </div>
-            <div class="log-modal-actions">
-                <button class="btn-mode" id="log-tab-summary" type="button">Tech Totals</button>
-                <button class="btn-history" id="log-tab-events" type="button">Full Timeline</button>
-                <button class="btn-history" id="log-copy-btn" type="button">Copy Summary</button>
-                <button class="btn-history" id="log-csv-btn" type="button">Download CSV</button>
+
+            <!-- Right Side: Turn Log Panel with Date Picker -->
+            <div class="panel-card log-card">
+                <div class="panel-header">
+                    <span class="panel-title">TURN LOG</span>
+                    <div class="log-date-picker-container">
+                        <input type="date" id="log-date-picker" class="log-date-input" />
+                        <label for="log-date-picker" class="log-date-label" id="log-date-display-label">📅 Today</label>
+                    </div>
+                </div>
+
+                <div class="log-tabs-row">
+                    <button class="tab-btn active" id="tab-totals" type="button">Tech Totals</button>
+                    <button class="tab-btn" id="tab-timeline" type="button">Full Timeline</button>
+                    <button class="tab-btn" id="tab-summary" type="button">Summary</button>
+                    <button class="log-action-btn" id="btn-copy-log" type="button" title="Copy Log">📋</button>
+                    <button class="log-action-btn" id="btn-csv-log" type="button" title="Download CSV">📥</button>
+                </div>
+
+                <div class="log-content-area" id="log-content-area">
+                    <!-- Dynamic tables render here -->
+                </div>
             </div>
-            <div class="log-modal-body" id="log-modal-body"></div>
         </div>
     </div>
 
