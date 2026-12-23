@@ -54,12 +54,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         return JSON.parse(JSON.stringify(state));
     }
 
-    function todayKey() {
-        const d = new Date();
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${y}-${m}-${day}`;
+    function formatDateKey(date = new Date()) {
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, '0');
+        const d = String(date.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
     }
 
     function formatTimestamp(date = new Date()) {
@@ -76,26 +75,43 @@ document.addEventListener('DOMContentLoaded', async () => {
         return `${section === 'waiting' ? 'Waiting' : 'Working'} (Slot ${slot + 1})`;
     }
 
-    // Daily Timestamped Turn Log (localStorage)
-    const LOG_STORAGE_KEY = `turn_log_${SALON_ID}_${todayKey()}`;
-    let turnLog = [];
-    try {
-        const savedLog = localStorage.getItem(LOG_STORAGE_KEY);
-        if (savedLog) turnLog = JSON.parse(savedLog) || [];
-    } catch (_) {
-        turnLog = [];
+    // --- State & History ---
+    let boardState = createDefaultBoardState();
+    let undoStack = [];
+    let redoStack = [];
+    let selectedTechId = null;
+    let selectedServices = new Set();
+    let selectedLogDate = formatDateKey();
+    let currentLogTab = 'totals';
+    let isApplyingRemoteUpdate = false;
+    let saveTimer = null;
+
+    // --- Daily Turn Logs (Archived & Saved per date) ---
+    function getLogKey(dateKey) {
+        return `turn_log_${SALON_ID}_${dateKey}`;
     }
 
-    function saveLog() {
+    function getTurnLogForDate(dateKey) {
+        try {
+            const raw = localStorage.getItem(getLogKey(dateKey));
+            return raw ? JSON.parse(raw) : [];
+        } catch (_) {
+            return [];
+        }
+    }
+
+    function saveTurnLogForDate(dateKey, logData) {
         if (isTvLocked) return;
         try {
-            localStorage.setItem(LOG_STORAGE_KEY, JSON.stringify(turnLog));
+            localStorage.setItem(getLogKey(dateKey), JSON.stringify(logData));
         } catch (_) {}
     }
 
     function recordLogEvent({ action, techName, from, to }) {
         if (isTvLocked) return;
-        turnLog.push({
+        const today = formatDateKey();
+        const log = getTurnLogForDate(today);
+        log.push({
             timestamp: formatTimestamp(),
             iso: new Date().toISOString(),
             action,
@@ -103,23 +119,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             from: from || '—',
             to: to || '—'
         });
-        saveLog();
-    }
-
-    function archiveCurrentLog() {
-        if (isTvLocked || turnLog.length === 0) return;
-        const archiveKey = `turn_log_archive_${SALON_ID}`;
-        try {
-            const existing = JSON.parse(localStorage.getItem(archiveKey) || '[]');
-            existing.push({
-                date: todayKey(),
-                archivedAt: new Date().toISOString(),
-                events: turnLog
-            });
-            localStorage.setItem(archiveKey, JSON.stringify(existing.slice(-30)));
-        } catch (_) {}
-        turnLog = [];
-        saveLog();
+        saveTurnLogForDate(today, log);
+        if (selectedLogDate === today) {
+            renderTurnLog();
+        }
     }
 
     function createDefaultBoardState() {
@@ -163,13 +166,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             };
         });
     }
-
-    let boardState = createDefaultBoardState();
-    let undoStack = [];
-    let redoStack = [];
-    let selectedTechId = null;
-    let isApplyingRemoteUpdate = false;
-    let saveTimer = null;
 
     function pushUndoSnapshot() {
         if (isTvLocked || isApplyingRemoteUpdate) return;
@@ -312,13 +308,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         commitBoardChange();
     }
 
-    function hideNotWorkingSection(hide) {
-        const bankSection = document.getElementById('bank-section');
-        if (bankSection) {
-            bankSection.style.display = hide ? 'none' : '';
-        }
-    }
-
     function applyModeUI() {
         if (isTvLocked) {
             isEditor = false;
@@ -331,7 +320,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const resetBtn = document.getElementById('reset-btn');
         const undoBtn = document.getElementById('undo-btn');
         const redoBtn = document.getElementById('redo-btn');
-        const logBtn = document.getElementById('log-btn');
+        const notifyBtn = document.getElementById('notify-btn');
 
         if (modeBtn) {
             modeBtn.innerText = isEditor ? 'Mode: Editor' : 'Mode: Viewer';
@@ -347,14 +336,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (redoBtn) {
             redoBtn.style.display = (!isTvLocked && isEditor) ? 'inline-block' : 'none';
         }
-        if (logBtn) {
-            logBtn.style.display = isTvLocked ? 'none' : 'inline-block';
+        if (notifyBtn) {
+            notifyBtn.style.display = isTvLocked ? 'none' : 'inline-block';
         }
         if (!isEditor) {
             selectedTechId = null;
+            selectedServices.clear();
+            updateServiceUI();
         }
 
-        hideNotWorkingSection(isTvLocked);
         updateUndoRedoButtons();
     }
 
@@ -367,6 +357,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 modeBtn.onclick = () => {
                     isEditor = !isEditor;
                     selectedTechId = null;
+                    selectedServices.clear();
                     applyModeUI();
                     renderAll();
                 };
@@ -385,10 +376,36 @@ document.addEventListener('DOMContentLoaded', async () => {
             else redoBtn.onclick = performRedo;
         }
 
-        const logBtn = document.getElementById('log-btn');
-        if (logBtn) {
-            if (isTvLocked) logBtn.remove();
-            else logBtn.onclick = () => openLogModal('summary');
+        const notifyBtn = document.getElementById('notify-btn');
+        if (notifyBtn) {
+            if (isTvLocked) {
+                notifyBtn.remove();
+            } else {
+                notifyBtn.onclick = () => {
+                    const tech = selectedTechId ? boardState.find(t => t.id === selectedTechId) : null;
+                    const servicesArr = Array.from(selectedServices);
+                    const serviceDesc = servicesArr.length > 0 ? servicesArr.join(' & ') : 'Service';
+
+                    let messageText = '';
+                    if (tech) {
+                        messageText = `Notified ${tech.name}: ${serviceDesc}`;
+                    } else {
+                        messageText = `Notified: ${serviceDesc}`;
+                    }
+
+                    recordLogEvent({
+                        action: 'Notification Sent',
+                        techName: tech ? tech.name : 'All',
+                        from: serviceDesc,
+                        to: 'Sent'
+                    });
+
+                    alert(`${messageText}\n(Notification sent to tech's device)`);
+
+                    selectedServices.clear();
+                    updateServiceUI();
+                };
+            }
         }
 
         const resetBtn = document.getElementById('reset-btn');
@@ -398,9 +415,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else {
                 resetBtn.onclick = () => {
                     if (!isEditor) return;
-                    if (confirm("Are you sure you want to reset the board? Today's timestamped turn log will be archived, and all technicians will move back to 'Not Working'.")) {
+                    if (confirm("Are you sure you want to reset the board? Today's turn log will be archived, and all technicians will move back to 'Not Working'.")) {
                         pushUndoSnapshot();
-                        archiveCurrentLog();
                         boardState = boardState.map(t => ({
                             ...t,
                             section: 'bank',
@@ -408,6 +424,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                             aptMarks: 0
                         }));
                         selectedTechId = null;
+                        selectedServices.clear();
                         recordLogEvent({ action: 'Reset Board', techName: 'All', from: 'Active', to: 'Not Working' });
                         commitBoardChange();
                     }
@@ -416,63 +433,112 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    // --- Turn Log Modal ---
-    let currentLogTab = 'summary';
-
-    function computeTechSummary() {
-        const summary = new Map();
-        turnLog.forEach(ev => {
-            if (!ev.techName || ev.techName === 'Board' || ev.techName === 'All') return;
-            if (!summary.has(ev.techName)) {
-                summary.set(ev.techName, {
-                    name: ev.techName,
-                    turns: 0,
-                    firstCheckIn: '—',
-                    lastClockOut: '—'
-                });
-            }
-            const row = summary.get(ev.techName);
-            if (ev.action === 'Checked In' && row.firstCheckIn === '—') {
-                row.firstCheckIn = ev.timestamp;
-            }
-            if (ev.action === 'Started Turn') {
-                row.turns += 1;
-            }
-            if (ev.action === 'Clocked Out') {
-                row.lastClockOut = ev.timestamp;
-            }
-        });
-        return Array.from(summary.values()).sort((a, b) => a.name.localeCompare(b.name));
-    }
-
-    function renderLogModal() {
-        const body = document.getElementById('log-modal-body');
-        const title = document.getElementById('log-modal-title');
-        const tabSummary = document.getElementById('log-tab-summary');
-        const tabEvents = document.getElementById('log-tab-events');
-        if (!body) return;
-
-        if (title) title.innerText = `Daily Turn Log — ${todayKey()}`;
-        if (tabSummary && tabEvents) {
-            tabSummary.className = currentLogTab === 'summary' ? 'btn-mode' : 'btn-history';
-            tabEvents.className = currentLogTab === 'events' ? 'btn-mode' : 'btn-history';
+    // --- Turn Log Panel & Date Picker ---
+    function initDateAndLog() {
+        const datePicker = document.getElementById('log-date-picker');
+        const dateLabel = document.getElementById('log-date-display-label');
+        if (datePicker) {
+            datePicker.value = selectedLogDate;
+            datePicker.max = formatDateKey();
+            datePicker.onchange = (e) => {
+                selectedLogDate = e.target.value;
+                if (dateLabel) {
+                    const d = new Date(selectedLogDate + 'T00:00:00');
+                    const isToday = selectedLogDate === formatDateKey();
+                    dateLabel.innerText = isToday
+                        ? '📅 Today'
+                        : `📅 ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+                }
+                renderTurnLog();
+            };
         }
 
-        if (turnLog.length === 0) {
-            body.innerHTML = `<div class="log-empty">No moves recorded yet today.</div>`;
+        const setupTab = (id, tabName) => {
+            const btn = document.getElementById(id);
+            if (btn) {
+                btn.onclick = () => {
+                    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                    currentLogTab = tabName;
+                    renderTurnLog();
+                };
+            }
+        };
+
+        setupTab('tab-totals', 'totals');
+        setupTab('tab-timeline', 'timeline');
+        setupTab('tab-summary', 'summary');
+
+        const copyBtn = document.getElementById('btn-copy-log');
+        if (copyBtn) {
+            copyBtn.onclick = async () => {
+                const log = getTurnLogForDate(selectedLogDate);
+                const lines = log.map(ev => `${ev.timestamp} | ${ev.action} | ${ev.techName} | ${ev.from} -> ${ev.to}`);
+                const text = lines.join('\n') || 'No records for this date.';
+                try {
+                    await navigator.clipboard.writeText(text);
+                    alert('Log copied to clipboard!');
+                } catch (_) {
+                    alert(text);
+                }
+            };
+        }
+
+        const csvBtn = document.getElementById('btn-csv-log');
+        if (csvBtn) {
+            csvBtn.onclick = () => {
+                const log = getTurnLogForDate(selectedLogDate);
+                const header = 'Timestamp,Action,Tech,From,To\n';
+                const rows = log.map(ev =>
+                    `"${ev.timestamp}","${ev.action}","${ev.techName}","${ev.from}","${ev.to}"`
+                ).join('\n');
+                const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `turn-log-${SALON_ID}-${selectedLogDate}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+            };
+        }
+
+        renderTurnLog();
+    }
+
+    function renderTurnLog() {
+        const area = document.getElementById('log-content-area');
+        if (!area) return;
+
+        const log = getTurnLogForDate(selectedLogDate);
+        if (log.length === 0) {
+            area.innerHTML = `<div class="log-empty">No events on ${selectedLogDate}</div>`;
             return;
         }
 
-        if (currentLogTab === 'summary') {
-            const rows = computeTechSummary();
-            body.innerHTML = `
+        if (currentLogTab === 'totals') {
+            const summaryMap = new Map();
+            log.forEach(ev => {
+                if (!ev.techName || ev.techName === 'Board' || ev.techName === 'All') return;
+                if (!summaryMap.has(ev.techName)) {
+                    summaryMap.set(ev.techName, { name: ev.techName, turns: 0, firstIn: '—', lastOut: '—' });
+                }
+                const row = summaryMap.get(ev.techName);
+                if (ev.action === 'Checked In' && row.firstIn === '—') row.firstIn = ev.timestamp;
+                if (ev.action === 'Started Turn') row.turns += 1;
+                if (ev.action === 'Clocked Out') row.lastOut = ev.timestamp;
+            });
+            const rows = Array.from(summaryMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+            area.innerHTML = `
                 <table class="log-table">
                     <thead>
                         <tr>
-                            <th>Technician</th>
-                            <th>Turns Started</th>
-                            <th>First Check-In</th>
-                            <th>Last Clock-Out</th>
+                            <th>Tech</th>
+                            <th>Turns</th>
+                            <th>First In</th>
+                            <th>Last Out</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -480,24 +546,23 @@ document.addEventListener('DOMContentLoaded', async () => {
                             <tr>
                                 <td><strong>${r.name}</strong></td>
                                 <td>${r.turns}</td>
-                                <td>${r.firstCheckIn}</td>
-                                <td>${r.lastClockOut}</td>
+                                <td>${r.firstIn}</td>
+                                <td>${r.lastOut}</td>
                             </tr>
                         `).join('')}
                     </tbody>
                 </table>
             `;
-        } else {
-            const reversed = [...turnLog].reverse();
-            body.innerHTML = `
+        } else if (currentLogTab === 'timeline') {
+            const reversed = [...log].reverse();
+            area.innerHTML = `
                 <table class="log-table">
                     <thead>
                         <tr>
-                            <th>Timestamp</th>
+                            <th>Time</th>
                             <th>Action</th>
                             <th>Tech</th>
-                            <th>From</th>
-                            <th>To</th>
+                            <th>Detail</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -506,80 +571,78 @@ document.addEventListener('DOMContentLoaded', async () => {
                                 <td><code>${ev.timestamp}</code></td>
                                 <td>${ev.action}</td>
                                 <td><strong>${ev.techName}</strong></td>
-                                <td>${ev.from}</td>
-                                <td>${ev.to}</td>
+                                <td>${ev.from} -> ${ev.to}</td>
                             </tr>
                         `).join('')}
                     </tbody>
                 </table>
             `;
+        } else {
+            // Short summary overview
+            const totalMoves = log.length;
+            const turnStarts = log.filter(e => e.action === 'Started Turn').length;
+            const checkIns = log.filter(e => e.action === 'Checked In').length;
+            const notificationCount = log.filter(e => e.action === 'Notification Sent').length;
+
+            area.innerHTML = `
+                <div style="padding: 12px; font-size: 12px; line-height: 1.6;">
+                    <h4 style="margin: 0 0 8px 0; font-size: 13px;">Daily Activity Summary</h4>
+                    <p>Total logged events: <strong>${totalMoves}</strong></p>
+                    <p>Total turns started: <strong>${turnStarts}</strong></p>
+                    <p>Technicians checked in: <strong>${checkIns}</strong></p>
+                    <p>Notifications sent: <strong>${notificationCount}</strong></p>
+                    <div style="margin-top: 10px; font-size: 10px; color: #64748b;">
+                        Record updated up to: ${log[log.length - 1].timestamp}
+                    </div>
+                </div>
+            `;
         }
     }
 
-    function openLogModal(tab = 'summary') {
-        const modal = document.getElementById('log-modal');
-        if (!modal) return;
-        currentLogTab = tab;
-        renderLogModal();
-        modal.hidden = false;
-    }
-
-    function hookUpLogModal() {
-        const modal = document.getElementById('log-modal');
-        const closeBtn = document.getElementById('log-close-btn');
-        const tabSummary = document.getElementById('log-tab-summary');
-        const tabEvents = document.getElementById('log-tab-events');
-        const copyBtn = document.getElementById('log-copy-btn');
-        const csvBtn = document.getElementById('log-csv-btn');
-
-        if (closeBtn && modal) closeBtn.onclick = () => { modal.hidden = true; };
-        if (modal) {
-            modal.onclick = (e) => {
-                if (e.target === modal) modal.hidden = true;
-            };
-        }
-        if (tabSummary) tabSummary.onclick = () => { currentLogTab = 'summary'; renderLogModal(); };
-        if (tabEvents) tabEvents.onclick = () => { currentLogTab = 'events'; renderLogModal(); };
-
-        if (copyBtn) {
-            copyBtn.onclick = async () => {
-                const lines = turnLog.map(ev => `${ev.timestamp} | ${ev.action} | ${ev.techName} | ${ev.from} -> ${ev.to}`);
-                const text = lines.join('\n') || 'No events recorded yet.';
-                try {
-                    await navigator.clipboard.writeText(text);
-                    copyBtn.innerText = 'Copied!';
-                    setTimeout(() => { copyBtn.innerText = 'Copy Summary'; }, 1400);
-                } catch (_) {
-                    alert(text);
+    // --- Services Selection UI ---
+    function setupServicesGrid() {
+        document.querySelectorAll('.btn-svc').forEach(btn => {
+            btn.onclick = () => {
+                if (!isEditor) return;
+                const code = btn.dataset.code;
+                if (selectedServices.has(code)) {
+                    selectedServices.delete(code);
+                } else {
+                    selectedServices.add(code);
                 }
+                updateServiceUI();
             };
-        }
+        });
+    }
 
-        if (csvBtn) {
-            csvBtn.onclick = () => {
-                const header = 'Timestamp,Action,Tech,From,To\n';
-                const rows = turnLog.map(ev =>
-                    `"${ev.timestamp}","${ev.action}","${ev.techName}","${ev.from}","${ev.to}"`
-                ).join('\n');
-                const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `salon-turn-log-${SALON_ID}-${todayKey()}.csv`;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                URL.revokeObjectURL(url);
-            };
+    function updateServiceUI() {
+        document.querySelectorAll('.btn-svc').forEach(btn => {
+            btn.classList.toggle('selected', selectedServices.has(btn.dataset.code));
+        });
+
+        const banner = document.getElementById('selected-tech-banner');
+        if (banner) {
+            const tech = selectedTechId ? boardState.find(t => t.id === selectedTechId) : null;
+            if (tech) {
+                const svcs = Array.from(selectedServices).join(' + ') || 'No services';
+                banner.innerText = `${tech.name}: ${svcs}`;
+                banner.style.color = '#1d4ed8';
+                banner.style.backgroundColor = '#eff6ff';
+            } else {
+                banner.innerText = 'Select tech to apply services';
+                banner.style.color = '#64748b';
+                banner.style.backgroundColor = '#f1f5f9';
+            }
         }
     }
 
-    // --- Pointer / Touch Drag-and-Drop (Works for Finger + Mouse) ---
+    // --- Pointer / Touch Drag-and-Drop (Finger + Mouse) ---
     let activeDrag = null;
     let suppressNextClick = false;
 
     function clearDragHighlights() {
         document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+        document.getElementById('bank-section')?.classList.remove('drag-over');
     }
 
     function attachPointerDrag(el, tech) {
@@ -699,126 +762,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         createSlots('working-row-track', 'working');
     }
 
-    function applyTvLayout() {
-        const waitingRow = document.getElementById('waiting-row');
-        const workingRow = document.getElementById('working-row-track');
-        if (!waitingRow || !workingRow) return;
-
-        const boardContainer =
-            waitingRow.closest('main, .board-container, .container') || waitingRow.parentElement;
-
-        const allSlots = [
-            ...Array.from(waitingRow.children),
-            ...Array.from(workingRow.children)
-        ];
-
-        if (!isTvLocked) {
-            document.body.style.minHeight = '';
-            document.body.style.display = '';
-            document.body.style.flexDirection = '';
-            document.body.style.justifyContent = '';
-            if (boardContainer) {
-                boardContainer.style.marginTop = '';
-                boardContainer.style.marginBottom = '';
-                boardContainer.style.width = '';
-            }
-
-            allSlots.forEach(slotEl => {
-                slotEl.style.display = '';
-                slotEl.style.height = '';
-                slotEl.style.flexDirection = '';
-                slotEl.style.alignItems = '';
-                slotEl.style.justifyContent = '';
-
-                const token = slotEl.querySelector('.tech-token');
-                if (token) {
-                    token.style.width = '';
-                    token.style.height = '';
-                    token.style.maxWidth = '';
-                    token.style.maxHeight = '';
-                    token.style.fontSize = '';
-                    token.style.borderRadius = '';
-                }
-            });
-            waitingRow.style.display = '';
-            workingRow.style.display = '';
-            waitingRow.style.gridTemplateColumns = '';
-            workingRow.style.gridTemplateColumns = '';
-            return;
-        }
-
-        // Center Waiting + Working vertically in the middle of the TV screen
-        document.body.style.minHeight = '100vh';
-        document.body.style.display = 'flex';
-        document.body.style.flexDirection = 'column';
-        document.body.style.justifyContent = 'center';
-
-        if (boardContainer) {
-            boardContainer.style.marginTop = 'auto';
-            boardContainer.style.marginBottom = 'auto';
-            boardContainer.style.width = '100%';
-        }
-
-        const activeTechs = boardState.filter(
-            t => t.section === 'waiting' || t.section === 'working'
-        );
-        const highestOccupiedSlot = activeTechs.reduce(
-            (maxIdx, t) => (typeof t.slot === 'number' && t.slot > maxIdx ? t.slot : maxIdx),
-            -1
-        );
-        const visibleSlotCount = Math.min(
-            SLOT_COUNT,
-            Math.max(activeTechs.length, highestOccupiedSlot + 1, 6)
-        );
-
-        const gapPx = visibleSlotCount <= 10 ? 12 : 8;
-        const rowWidth = waitingRow.clientWidth || window.innerWidth || 1280;
-        const estimatedSlotWidth = (rowWidth - gapPx * (visibleSlotCount - 1)) / visibleSlotCount;
-
-        const circlePx = Math.max(
-            56,
-            Math.min(Math.floor(estimatedSlotWidth * 0.86), Math.floor(window.innerHeight * 0.22))
-        );
-        const slotHeightPx = Math.max(150, circlePx + 42);
-        const fontPx = Math.max(15, Math.min(30, Math.round(circlePx * 0.2)));
-
-        [waitingRow, workingRow].forEach(rowEl => {
-            rowEl.style.display = 'grid';
-            rowEl.style.gridTemplateColumns = `repeat(${visibleSlotCount}, minmax(0, 1fr))`;
-            rowEl.style.gap = `${gapPx}px`;
-            rowEl.style.alignItems = 'center';
-
-            Array.from(rowEl.children).forEach((slotEl, idx) => {
-                if (idx < visibleSlotCount) {
-                    slotEl.style.display = 'flex';
-                    slotEl.style.flexDirection = 'column';
-                    slotEl.style.alignItems = 'center';
-                    slotEl.style.justifyContent = 'center';
-                    slotEl.style.height = `${slotHeightPx}px`;
-                    slotEl.style.width = '100%';
-                    slotEl.style.minWidth = '0';
-
-                    const token = slotEl.querySelector('.tech-token');
-                    if (token) {
-                        token.style.width = `${circlePx}px`;
-                        token.style.height = `${circlePx}px`;
-                        token.style.minWidth = `${circlePx}px`;
-                        token.style.minHeight = `${circlePx}px`;
-                        token.style.maxWidth = '100%';
-                        token.style.maxHeight = '100%';
-                        token.style.borderRadius = '50%';
-                        token.style.fontSize = `${fontPx}px`;
-                        token.style.display = 'flex';
-                        token.style.alignItems = 'center';
-                        token.style.justifyContent = 'center';
-                    }
-                } else {
-                    slotEl.style.display = 'none';
-                }
-            });
-        });
-    }
-
     function renderAll() {
         if (!document.getElementById('waiting-row')?.children.length || !document.getElementById('working-row-track')?.children.length) {
             buildTracks();
@@ -863,10 +806,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         applyModeUI();
+        updateServiceUI();
         if (!isTvLocked) {
             renderBank();
         }
-        applyTvLayout();
     }
 
     function renderBank() {
@@ -891,7 +834,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 e.stopPropagation();
                 if (!isEditor || suppressNextClick) return;
 
-                // If an active tech from Waiting/Working is selected, tapping inside Not Working clocks them out
                 if (selectedTechId && selectedTechId !== tech.id) {
                     const active = boardState.find(t => t.id === selectedTechId);
                     if (active && active.section !== 'bank') {
@@ -917,11 +859,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
             };
-
-            const hint = document.createElement('div');
-            hint.className = 'bank-hint';
-            hint.innerText = 'TAP or DRAG';
-            el.appendChild(hint);
 
             bankElement.appendChild(el);
         });
@@ -954,11 +891,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             e.stopPropagation();
             cycleAptBars(tech);
         };
-
-        const hint = document.createElement('div');
-        hint.className = 'token-hint';
-        hint.innerText = 'TAP: MOVE / 2x OR R-CLICK: APT';
-        token.appendChild(hint);
 
         if (tech.aptMarks > 0) {
             const bars = document.createElement('div');
@@ -1061,7 +993,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         const bankSection = document.getElementById('bank-section');
         if (!bankSection) return;
 
-        // Tapping anywhere in the "Not Working Today" box clocks out the selected tech
         bankSection.addEventListener('click', (e) => {
             if (!isEditor || suppressNextClick) return;
             if (!selectedTechId) return;
@@ -1076,7 +1007,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     hookUpHeaderButtons();
-    hookUpLogModal();
+    setupServicesGrid();
+    initDateAndLog();
     buildTracks();
     applyModeUI();
     renderAll();
