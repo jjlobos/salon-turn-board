@@ -14,7 +14,6 @@
                 <h1>SALON TURN BOARD</h1>
                 <div class="salon-subtitle" id="salon-title-display">Venetian Nail Spa — Perkins Rowe</div>
             </div>
-            <button class="btn-mode" id="mode-toggle-btn" type="button">Mode: Editor</button>
             <button class="btn-history" id="undo-btn" type="button" disabled>Undo</button>
             <button class="btn-history" id="redo-btn" type="button" disabled>Redo</button>
             <button class="btn-notify" id="notify-btn" type="button">Notify</button>
@@ -24,7 +23,6 @@
     </header>
 
     <div class="board-container" id="board-container">
-        <!-- Top Tracks Section: Compact (~20% screen height) -->
         <div class="active-rows-group" id="active-rows-group">
             <div class="track-wrapper">
                 <div class="section-title">WAITING</div>
@@ -37,15 +35,13 @@
             </div>
         </div>
 
-        <!-- Bottom Split Panel (Services on Left, Turn Log on Right) -->
-        <div class="bottom-split-panel" id="bottom-split-panel">
-            <!-- Left Side: Services + Not Working Today -->
+        <div class="middle-split-panel" id="middle-split-panel">
             <div class="panel-card services-card">
                 <div class="panel-header">
                     <span class="panel-title">SERVICES</span>
                     <span class="panel-subtitle" id="selected-tech-banner">Select tech to apply services</span>
                 </div>
-                
+
                 <div class="services-grid">
                     <div class="service-row">
                         <button type="button" class="btn-svc" data-code="GM">GM</button>
@@ -77,20 +73,14 @@
                         <button type="button" class="btn-svc" data-code="Wax over $30">Wax over $30</button>
                     </div>
                 </div>
-
-                <div class="bank-section" id="bank-section">
-                    <div class="section-title">NOT WORKING TODAY</div>
-                    <div class="bank-tokens" id="manager-bank"></div>
-                </div>
             </div>
 
-            <!-- Right Side: Turn Log Panel with Date Picker -->
             <div class="panel-card log-card">
                 <div class="panel-header">
                     <span class="panel-title">TURN LOG</span>
                     <div class="log-date-picker-container">
                         <input type="date" id="log-date-picker" class="log-date-input" />
-                        <label for="log-date-picker" class="log-date-label" id="log-date-display-label">📅 Today</label>
+                        <label for="log-date-picker" class="log-date-label" id="log-date-display-label">Today</label>
                     </div>
                 </div>
 
@@ -98,14 +88,17 @@
                     <button class="tab-btn active" id="tab-totals" type="button">Tech Totals</button>
                     <button class="tab-btn" id="tab-timeline" type="button">Full Timeline</button>
                     <button class="tab-btn" id="tab-summary" type="button">Summary</button>
-                    <button class="log-action-btn" id="btn-copy-log" type="button" title="Copy Log">📋</button>
-                    <button class="log-action-btn" id="btn-csv-log" type="button" title="Download CSV">📥</button>
+                    <button class="log-action-btn" id="btn-copy-log" type="button" title="Copy Log">Copy</button>
+                    <button class="log-action-btn" id="btn-csv-log" type="button" title="Download CSV">CSV</button>
                 </div>
 
-                <div class="log-content-area" id="log-content-area">
-                    <!-- Dynamic tables render here -->
-                </div>
+                <div class="log-content-area" id="log-content-area"></div>
             </div>
+        </div>
+
+        <div class="bank-section" id="bank-section">
+            <div class="section-title">NOT WORKING TODAY</div>
+            <div class="bank-tokens" id="manager-bank"></div>
         </div>
     </div>
 
