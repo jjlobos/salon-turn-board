@@ -132,7 +132,36 @@ h1 {
     color: #0f172a;
 }
 
-/* Responsive auto-fill tracks matching the roomy counter look */
+/* Single 20-slot horizontal row on editor/front-desk board */
+body:not(.tv-view) .slots-row {
+    display: grid;
+    grid-template-columns: repeat(20, minmax(0, 1fr));
+    gap: 3px;
+    background-color: #f4f6f9;
+    padding: 5px;
+    border-radius: 8px;
+    border: 1.5px dashed #94a3b8;
+    align-items: center;
+}
+
+body:not(.tv-view) #working-row-track {
+    background-color: #ffffff;
+    border: 2px solid #000000;
+}
+
+body:not(.tv-view) .slot {
+    height: 78px;
+    min-width: 0;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    background-color: #ffffff;
+}
+
+/* TV view base slot styles (overridden dynamically by applyTvLayout) */
 .slots-row {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
@@ -172,14 +201,38 @@ body.editor-mode .slot:hover {
 
 .slot-num {
     position: absolute;
-    top: 3px;
-    left: 5px;
-    font-size: 10px;
+    top: 2px;
+    left: 4px;
+    font-size: 9px;
     font-weight: 700;
     color: #94a3b8;
 }
 
-/* Big circles that fill most of the slot */
+/* Big responsive circles that fill the 20-column slot */
+body:not(.tv-view) .tech-token {
+    width: min(68px, 92%);
+    aspect-ratio: 1 / 1;
+    height: auto;
+    border-radius: 50%;
+    padding: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1.0;
+    letter-spacing: -0.4px;
+    overflow-wrap: normal;
+    word-break: keep-all;
+    font-weight: 900;
+    font-size: clamp(11px, 1.15vw, 16px);
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 3px 6px rgba(0, 0, 0, 0.16);
+    position: relative;
+    z-index: 5;
+    touch-action: none;
+}
+
 .tech-token {
     width: 84px;
     height: 84px;
@@ -235,22 +288,22 @@ body.editor-mode .tech-token {
 }
 
 .apt-bar {
-    width: 16px;
-    height: 6px;
+    width: 14px;
+    height: 5px;
     background-color: #000000;
     border-radius: 2px;
 }
 
 .drag-ghost {
     position: fixed;
-    width: 84px;
-    height: 84px;
+    width: 72px;
+    height: 72px;
     border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
     font-weight: 900;
-    font-size: 17px;
+    font-size: 15px;
     color: #ffffff;
     pointer-events: none;
     z-index: 9999;
@@ -274,6 +327,7 @@ body.editor-mode .tech-token {
     display: flex;
     gap: 12px;
     align-items: stretch;
+    flex-grow: 1;
 }
 
 .panel-card {
@@ -293,7 +347,7 @@ body.editor-mode .tech-token {
 .log-card {
     flex: 1;
     min-width: 320px;
-    max-height: 270px;
+    max-height: 360px;
 }
 
 .panel-header {
@@ -335,7 +389,7 @@ body.editor-mode .tech-token {
 
 .btn-svc {
     flex: 1 1 84px;
-    min-height: 44px;
+    min-height: 46px;
     border: 1.5px solid #cbd5e1;
     background-color: #f8fafc;
     color: #0f172a;
