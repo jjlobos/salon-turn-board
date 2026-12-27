@@ -108,6 +108,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     let currentLogTab = 'totals';
     let isApplyingRemoteUpdate = false;
     let saveTimer = null;
+    let logSaveTimer = null;
+    let activeLogChannel = null;
 
     function getLogKey(dateKey) {
         return `turn_log_${SALON_ID}_${dateKey}`;
@@ -129,6 +131,92 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (_) {}
     }
 
+    async function loadTurnLogFromSupabase(dateKey) {
+        if (!supabaseClient) return;
+        try {
+            const { data, error } = await supabaseClient
+                .from('turn_logs')
+                .select('events')
+                .eq('salon_id', SALON_ID)
+                .eq('log_date', dateKey)
+                .maybeSingle();
+
+            if (error) {
+                console.error('Supabase log load error:', error.message);
+                return;
+            }
+
+            if (data && Array.isArray(data.events)) {
+                saveTurnLogForDate(dateKey, data.events);
+                if (selectedLogDate === dateKey) {
+                    renderTurnLog();
+                }
+            }
+        } catch (err) {
+            console.error('Unexpected Supabase log load error:', err);
+        }
+    }
+
+    async function saveTurnLogToSupabase(dateKey, logData) {
+        if (!supabaseClient || isTvLocked) return;
+        try {
+            const { error } = await supabaseClient
+                .from('turn_logs')
+                .upsert(
+                    {
+                        salon_id: SALON_ID,
+                        log_date: dateKey,
+                        events: logData,
+                        updated_at: new Date().toISOString()
+                    },
+                    { onConflict: 'salon_id,log_date' }
+                );
+
+            if (error) {
+                console.error('Supabase log save error:', error.message);
+            }
+        } catch (err) {
+            console.error('Unexpected Supabase log save error:', err);
+        }
+    }
+
+    function scheduleSaveTurnLog(dateKey, logData) {
+        if (isTvLocked) return;
+        if (logSaveTimer) clearTimeout(logSaveTimer);
+        logSaveTimer = setTimeout(() => {
+            saveTurnLogToSupabase(dateKey, logData);
+        }, 180);
+    }
+
+    function subscribeToRealtimeTurnLog(dateKey) {
+        if (!supabaseClient) return;
+        if (activeLogChannel) {
+            supabaseClient.removeChannel(activeLogChannel);
+            activeLogChannel = null;
+        }
+
+        activeLogChannel = supabaseClient
+            .channel(`turn-log-${SALON_ID}-${dateKey}`)
+            .on(
+                'postgres_changes',
+                {
+                    event: '*',
+                    schema: 'public',
+                    table: 'turn_logs',
+                    filter: `salon_id=eq.${SALON_ID}`
+                },
+                (payload) => {
+                    const row = payload?.new;
+                    if (!row || row.log_date !== dateKey || !Array.isArray(row.events)) return;
+                    saveTurnLogForDate(dateKey, row.events);
+                    if (selectedLogDate === dateKey) {
+                        renderTurnLog();
+                    }
+                }
+            )
+            .subscribe();
+    }
+
     function recordLogEvent({ action, techName, from, to }) {
         if (isTvLocked) return;
         const today = formatDateKey();
@@ -142,6 +230,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             to: to || '—'
         });
         saveTurnLogForDate(today, log);
+        scheduleSaveTurnLog(today, log);
         if (selectedLogDate === today) {
             renderTurnLog();
         }
@@ -422,7 +511,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (datePicker) {
             datePicker.value = selectedLogDate;
             datePicker.max = formatDateKey();
-            datePicker.onchange = (e) => {
+            datePicker.onchange = async (e) => {
                 selectedLogDate = e.target.value;
                 if (dateLabel) {
                     const d = new Date(selectedLogDate + 'T00:00:00');
@@ -432,6 +521,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
                 }
                 renderTurnLog();
+                await loadTurnLogFromSupabase(selectedLogDate);
+                subscribeToRealtimeTurnLog(selectedLogDate);
             };
         }
 
@@ -979,4 +1070,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     await loadBoardFromSupabase();
     subscribeToRealtimeBoard();
+    await loadTurnLogFromSupabase(selectedLogDate);
+    subscribeToRealtimeTurnLog(selectedLogDate);
 });
