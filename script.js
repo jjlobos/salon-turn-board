@@ -152,14 +152,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             cards.push({
                 title: 'Perkins Rowe Turn Board',
                 desc: 'Open receptionist touchscreen board & live Turn Log.',
-                action: () => { window.location.search = '?salon=perkins-rowe'; }
+                action: () => { window.location.search = '?salon=perkins-rowe&screen=board'; }
             });
         }
         if (currentUserRole === 'super_admin') {
             cards.push({
                 title: 'Boss Salon (Multi-Salon ID)',
                 desc: 'Switch to ?salon=boss-salon-1 with isolated roster & config.',
-                action: () => { window.location.search = '?salon=boss-salon-1'; }
+               action: () => { window.location.search = '?salon=boss-salon-1&screen=board'; }
             });
         }
         cards.push({
