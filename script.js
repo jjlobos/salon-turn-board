@@ -657,7 +657,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         renderTurnLog();
     }
 
-    document.body.classList.toggle('tv-view', isTvLocked);
+   document.body.classList.toggle('tv-view', isTvLocked);
+(async () => {
     await initAuthAndRouting();
     await startBoardSync();
-});
+})();
