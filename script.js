@@ -158,13 +158,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
         if (currentUserRole === 'super_admin') {
-            cards.push({
-                title: 'Boss Salon (Multi-Salon ID)',
-                desc: 'Switch to ?salon=boss-salon-1 with isolated roster & config.',
-                action: () => {
-    window.location.href = `${window.location.pathname}?salon=boss-salon-1&view=board`;
-            });
-        }
+        cards.push({
+            title: 'Boss Salon (Multi-Salon ID)',
+            desc: 'Switch to ?salon=boss-salon-1 with isolated roster & config.',
+            action: () => {
+                window.location.href = `${window.location.pathname}?salon=boss-salon-1&view=board`;
+            }
+        });
+    }
         cards.push({
             title: 'TV Display Link (No Login)',
             desc: 'Shareable wall-TV link for the current salon.',
