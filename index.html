@@ -8,97 +8,168 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
-    <header>
-        <div class="header-left">
-            <div class="brand-group">
-                <h1>SALON TURN BOARD</h1>
-                <div class="salon-subtitle" id="salon-title-display">Venetian Nail Spa — Perkins Rowe</div>
-            </div>
-            <button class="btn-history" id="undo-btn" type="button" disabled>Undo</button>
-            <button class="btn-history" id="redo-btn" type="button" disabled>Redo</button>
-            <button class="btn-notify" id="notify-btn" type="button">Notify</button>
-            <button class="btn-reset" id="reset-btn" type="button">Reset Board</button>
+    <!-- Login / Auth Gate -->
+    <section id="auth-screen" class="auth-screen hidden">
+        <div class="auth-card">
+            <h2>Salon Turn Board Sign In</h2>
+            <p class="auth-muted">Use your assigned Super Admin, Manager, Receptionist, or Tech account.</p>
+            <form id="login-form">
+                <label for="login-email">Email</label>
+                <input id="login-email" type="email" required placeholder="you@salon.com" />
+                <label for="login-password">Password</label>
+                <input id="login-password" type="password" required placeholder="••••••••" />
+                <button type="submit" class="btn-notify auth-submit">Sign In</button>
+            </form>
+            <div id="auth-error" class="auth-error"></div>
         </div>
-        <div class="header-right" id="current-date"></div>
-    </header>
+    </section>
 
-    <div class="board-container" id="board-container">
-        <div class="active-rows-group" id="active-rows-group">
-            <div class="track-wrapper">
-                <div class="section-title">WAITING</div>
-                <div class="slots-row" id="waiting-row"></div>
+    <!-- Homepage / Role Hub -->
+    <section id="home-screen" class="home-screen hidden">
+        <header>
+            <div class="header-left">
+                <div class="brand-group">
+                    <h1>SALON TURN BOARD HUB</h1>
+                    <div class="salon-subtitle" id="home-role-badge">Signed in</div>
+                </div>
+            </div>
+            <div class="header-right">
+                <button id="sign-out-btn" class="btn-reset" type="button">Sign Out</button>
+            </div>
+        </header>
+
+        <div class="home-grid" id="home-cards"></div>
+    </section>
+
+    <!-- Main Turn Board App -->
+    <div id="app-shell" class="hidden">
+        <header>
+            <div class="header-left">
+                <button class="btn-history" id="home-nav-btn" type="button">Home</button>
+                <div class="brand-group">
+                    <h1>SALON TURN BOARD</h1>
+                    <div class="salon-subtitle" id="salon-title-display">Venetian Nail Spa — Perkins Rowe</div>
+                </div>
+                <button class="btn-history" id="undo-btn" type="button" disabled>Undo</button>
+                <button class="btn-history" id="redo-btn" type="button" disabled>Redo</button>
+                <button class="btn-notify" id="notify-btn" type="button">Notify</button>
+                <button class="btn-history hidden" id="settings-btn" type="button">Manager Settings</button>
+                <button class="btn-reset" id="reset-btn" type="button">Reset Board</button>
+            </div>
+            <div class="header-right">
+                <span id="role-pill" class="role-pill"></span>
+                <span id="current-date"></span>
+            </div>
+        </header>
+
+        <div class="board-container" id="board-container">
+            <div class="active-rows-group" id="active-rows-group">
+                <div class="track-wrapper">
+                    <div class="section-title">WAITING</div>
+                    <div class="slots-row" id="waiting-row"></div>
+                </div>
+
+                <div class="track-wrapper">
+                    <div class="section-title">WORKING</div>
+                    <div class="slots-row" id="working-row-track"></div>
+                </div>
             </div>
 
-            <div class="track-wrapper">
-                <div class="section-title">WORKING</div>
-                <div class="slots-row" id="working-row-track"></div>
+            <div class="middle-split-panel" id="middle-split-panel">
+                <div class="panel-card services-card">
+                    <div class="panel-header">
+                        <span class="panel-title">SERVICES</span>
+                        <span class="panel-subtitle" id="selected-tech-banner">Select tech to apply services</span>
+                    </div>
+
+                    <div class="services-grid" id="services-grid">
+                        <div class="service-row">
+                            <button type="button" class="btn-svc" data-code="GM">GM</button>
+                            <button type="button" class="btn-svc" data-code="BM">BM</button>
+                            <button type="button" class="btn-svc" data-code="VM">VM</button>
+                            <button type="button" class="btn-svc" data-code="SeaM">SeaM</button>
+                        </div>
+                        <div class="service-row">
+                            <button type="button" class="btn-svc" data-code="BP">BP</button>
+                            <button type="button" class="btn-svc" data-code="VP">VP</button>
+                            <button type="button" class="btn-svc" data-code="VolP">VolP</button>
+                            <button type="button" class="btn-svc" data-code="SeaP">SeaP</button>
+                        </div>
+                        <div class="service-row">
+                            <button type="button" class="btn-svc" data-code="FS">FS</button>
+                            <button type="button" class="btn-svc" data-code="Acr Fill">Acr Fill</button>
+                            <button type="button" class="btn-svc" data-code="Gel X">Gel X</button>
+                            <button type="button" class="btn-svc" data-code="BG">BG</button>
+                            <button type="button" class="btn-svc" data-code="BG/GelX Fill">BG/GelX Fill</button>
+                            <button type="button" class="btn-svc" data-code="Dip">Dip</button>
+                        </div>
+                        <div class="service-row">
+                            <button type="button" class="btn-svc" data-code="HP">HP</button>
+                            <button type="button" class="btn-svc" data-code="FP">FP</button>
+                            <button type="button" class="btn-svc" data-code="CD+File">CD+File</button>
+                            <button type="button" class="btn-svc" data-code="Wax">Wax</button>
+                            <button type="button" class="btn-svc" data-code="HPGel">HPGel</button>
+                            <button type="button" class="btn-svc" data-code="FPGel">FPGel</button>
+                            <button type="button" class="btn-svc" data-code="Wax over $30">Wax over $30</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel-card log-card">
+                    <div class="panel-header">
+                        <span class="panel-title">TURN LOG</span>
+                        <div class="log-date-picker-container">
+                            <input type="date" id="log-date-picker" class="log-date-input" />
+                            <label for="log-date-picker" class="log-date-label" id="log-date-display-label">Today</label>
+                        </div>
+                    </div>
+
+                    <div class="log-tabs-row">
+                        <button class="tab-btn active" id="tab-totals" type="button">Tech Totals</button>
+                        <button class="tab-btn" id="tab-timeline" type="button">Full Timeline</button>
+                        <button class="tab-btn" id="tab-summary" type="button">Summary</button>
+                        <button class="log-action-btn" id="btn-copy-log" type="button" title="Copy Log">Copy</button>
+                        <button class="log-action-btn" id="btn-csv-log" type="button" title="Download CSV">CSV</button>
+                    </div>
+
+                    <div class="log-content-area" id="log-content-area"></div>
+                </div>
+            </div>
+
+            <div class="bank-section" id="bank-section">
+                <div class="section-title">NOT WORKING TODAY</div>
+                <div class="bank-tokens" id="manager-bank"></div>
             </div>
         </div>
+    </div>
 
-        <div class="middle-split-panel" id="middle-split-panel">
-            <div class="panel-card services-card">
-                <div class="panel-header">
-                    <span class="panel-title">SERVICES</span>
-                    <span class="panel-subtitle" id="selected-tech-banner">Select tech to apply services</span>
-                </div>
-
-                <div class="services-grid">
-                    <div class="service-row">
-                        <button type="button" class="btn-svc" data-code="GM">GM</button>
-                        <button type="button" class="btn-svc" data-code="BM">BM</button>
-                        <button type="button" class="btn-svc" data-code="VM">VM</button>
-                        <button type="button" class="btn-svc" data-code="SeaM">SeaM</button>
-                    </div>
-                    <div class="service-row">
-                        <button type="button" class="btn-svc" data-code="BP">BP</button>
-                        <button type="button" class="btn-svc" data-code="VP">VP</button>
-                        <button type="button" class="btn-svc" data-code="VolP">VolP</button>
-                        <button type="button" class="btn-svc" data-code="SeaP">SeaP</button>
-                    </div>
-                    <div class="service-row">
-                        <button type="button" class="btn-svc" data-code="FS">FS</button>
-                        <button type="button" class="btn-svc" data-code="Acr Fill">Acr Fill</button>
-                        <button type="button" class="btn-svc" data-code="Gel X">Gel X</button>
-                        <button type="button" class="btn-svc" data-code="BG">BG</button>
-                        <button type="button" class="btn-svc" data-code="BG/GelX Fill">BG/GelX Fill</button>
-                        <button type="button" class="btn-svc" data-code="Dip">Dip</button>
-                    </div>
-                    <div class="service-row">
-                        <button type="button" class="btn-svc" data-code="HP">HP</button>
-                        <button type="button" class="btn-svc" data-code="FP">FP</button>
-                        <button type="button" class="btn-svc" data-code="CD+File">CD+File</button>
-                        <button type="button" class="btn-svc" data-code="Wax">Wax</button>
-                        <button type="button" class="btn-svc" data-code="HPGel">HPGel</button>
-                        <button type="button" class="btn-svc" data-code="FPGel">FPGel</button>
-                        <button type="button" class="btn-svc" data-code="Wax over $30">Wax over $30</button>
-                    </div>
-                </div>
+    <!-- Manager / Super Admin Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3>Manager Settings</h3>
+                <button id="close-settings-btn" class="btn-history" type="button">Close</button>
             </div>
-
-            <div class="panel-card log-card">
-                <div class="panel-header">
-                    <span class="panel-title">TURN LOG</span>
-                    <div class="log-date-picker-container">
-                        <input type="date" id="log-date-picker" class="log-date-input" />
-                        <label for="log-date-picker" class="log-date-label" id="log-date-display-label">Today</label>
-                    </div>
+            <div class="modal-body">
+                <h4>Add / Edit Technician</h4>
+                <div class="inline-form">
+                    <input id="new-tech-name" type="text" placeholder="Tech name (e.g. Linh)" />
+                    <select id="new-tech-color">
+                        <option value="red">Red Circle</option>
+                        <option value="yellow">Navy Circle</option>
+                    </select>
+                    <button id="add-tech-btn" class="btn-notify" type="button">Save Tech</button>
                 </div>
+                <div id="roster-list" class="roster-list"></div>
 
-                <div class="log-tabs-row">
-                    <button class="tab-btn active" id="tab-totals" type="button">Tech Totals</button>
-                    <button class="tab-btn" id="tab-timeline" type="button">Full Timeline</button>
-                    <button class="tab-btn" id="tab-summary" type="button">Summary</button>
-                    <button class="log-action-btn" id="btn-copy-log" type="button" title="Copy Log">Copy</button>
-                    <button class="log-action-btn" id="btn-csv-log" type="button" title="Download CSV">CSV</button>
+                <h4>Service Acronym Translations</h4>
+                <div class="inline-form">
+                    <input id="svc-code-input" type="text" placeholder="Code (e.g. VP)" />
+                    <input id="svc-label-input" type="text" placeholder="Translation (e.g. Venetian Pedi)" />
+                    <button id="save-svc-btn" class="btn-history" type="button">Save Code</button>
                 </div>
-
-                <div class="log-content-area" id="log-content-area"></div>
+                <div id="translation-list" class="translation-list"></div>
             </div>
-        </div>
-
-        <div class="bank-section" id="bank-section">
-            <div class="section-title">NOT WORKING TODAY</div>
-            <div class="bank-tokens" id="manager-bank"></div>
         </div>
     </div>
 
