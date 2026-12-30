@@ -149,17 +149,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const cards = [];
         if (currentUserRole !== 'tech') {
-            cards.push({
-                title: 'Perkins Rowe Turn Board',
-                desc: 'Open receptionist touchscreen board & live Turn Log.',
-                action: () => { window.location.search = '?salon=perkins-rowe'; }
-            });
-        }
+               cards.push({
+            title: 'Perkins Rowe Turn Board',
+            desc: 'Open receptionist touchscreen board & live Turn Log.',
+            action: () => {
+                window.history.replaceState({}, '', '?salon=perkins-rowe&view=board');
+                showScreen('board');
+            }
+        });
         if (currentUserRole === 'super_admin') {
             cards.push({
                 title: 'Boss Salon (Multi-Salon ID)',
                 desc: 'Switch to ?salon=boss-salon-1 with isolated roster & config.',
-                action: () => { window.location.search = '?salon=boss-salon-1'; }
+                action: () => {
+    window.location.href = `${window.location.pathname}?salon=boss-salon-1&view=board`;
             });
         }
         cards.push({
