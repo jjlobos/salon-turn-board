@@ -2103,6 +2103,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             #tech-screen .tp-push-button { margin-top:10px; width:100%; background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe; }
             #tech-screen .tp-push-button:disabled { opacity:.65; cursor:default; }
             #tech-screen .tp-inbox-expand { width:100%; margin-top:8px; }
+            #tech-screen .tp-history-controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:12px 0; }
+            #tech-screen .tp-history-controls select { flex:1; min-width:0; font-size:16px; min-height:44px; padding:8px; border:1px solid #cbd5e1; border-radius:10px; background:white; color:#0f172a; }
+            #tech-screen #tp-history-toggle { width:100%; }
+            #tech-screen .tp-history-list { max-height:440px; overflow-y:auto; }
             #tech-screen .tp-card h2 { font-size:17px; margin:0 0 8px; }
             #tech-screen .tp-message { padding:12px; margin:10px 0; background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; }
             #tech-screen .tp-message-text { white-space:pre-line; font-weight:700; font-size:15px; line-height:1.45; overflow-wrap:anywhere; }
@@ -2136,6 +2140,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                 <div id="tp-inbox" aria-live="polite"><p class="tp-detail">Loading notifications…</p></div>
                 <button class="tp-button tp-inbox-expand hidden" id="tp-inbox-expand" type="button" aria-controls="tp-inbox" aria-expanded="false">Show all today</button>
             </div>
+            <div class="tp-card">
+                <h2>Service history</h2>
+                <p class="tp-detail">Review your service notifications from the last 14 days, including today above.</p>
+                <button class="tp-button" type="button" id="tp-history-toggle" aria-controls="tp-history-panel" aria-expanded="false">View service history</button>
+                <div id="tp-history-panel" class="hidden">
+                    <label class="tp-label" for="tp-history-date">Select a previous day</label>
+                    <div class="tp-history-controls">
+                        <select id="tp-history-date"></select>
+                        <button class="tp-button" type="button" id="tp-history-refresh">Refresh</button>
+                    </div>
+                    <p class="tp-detail" role="status" id="tp-history-status"></p>
+                    <div class="tp-history-list" id="tp-history-list"></div>
+                </div>
+            </div>
             <button class="tp-button tp-board" type="button" id="tp-viewboard">View turn board</button>
             <div class="tp-caption" id="tp-last-checked"></div>
         `;
@@ -2145,6 +2163,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('tp-signout').onclick = signOut;
         document.getElementById('tp-push-button').onclick = handlePushButton;
         document.getElementById('tp-inbox-expand').onclick = toggleInboxExpanded;
+        document.getElementById('tp-history-toggle').onclick = toggleTechHistory;
+        document.getElementById('tp-history-date').onchange = loadTechHistory;
+        document.getElementById('tp-history-refresh').onclick = ()=>{populateHistoryDates();void loadTechHistory();};
         document.getElementById('tp-viewboard').onclick = () => {
             window.location.search = '?salon=' + encodeURIComponent(SALON_ID) + '&screen=board';
         };
@@ -2253,6 +2274,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const day = salonDayBounds();
             if (inboxDayKey !== day.key) {
                 inboxDayKey = day.key;
+                const historicalPanel=document.getElementById('tp-history-panel');
+                if(historicalPanel&&!historicalPanel.classList.contains('hidden')){
+                    populateHistoryDates();void loadTechHistory();
+                }
                 inboxExpanded = false;
                 inboxSignature = null;
                 list.replaceChildren();
@@ -2310,6 +2335,77 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
     }
+    let historyRequest = 0;
+    function recentHistoryDates(now = new Date()) {
+        const today = inboxDateKey(now);
+        const nominal = Date.parse(today+'T00:00:00Z');
+        return Array.from({length:13},(_,i)=>new Date(nominal-(i+1)*86400000).toISOString().slice(0,10));
+    }
+    function populateHistoryDates() {
+        const select=document.getElementById('tp-history-date');
+        const dates=recentHistoryDates();
+        const previous=select.value;
+        select.replaceChildren();
+        for(const day of dates){
+            const option=document.createElement('option');
+            option.value=day;
+            option.textContent=new Date(day+'T12:00:00Z').toLocaleDateString('en-US',{timeZone:INBOX_ZONE,weekday:'short',month:'short',day:'numeric',year:'numeric'});
+            select.append(option);
+        }
+        if(dates.includes(previous)) select.value=previous;
+        else select.value=dates[0];
+    }
+    function toggleTechHistory() {
+        const panel=document.getElementById('tp-history-panel');
+        const button=document.getElementById('tp-history-toggle');
+        const open=panel.classList.contains('hidden');
+        panel.classList.toggle('hidden',!open);
+        button.setAttribute('aria-expanded',String(open));
+        button.textContent=open?'Hide service history':'View service history';
+        if(open){populateHistoryDates();void loadTechHistory();}
+        else historyRequest++;
+    }
+    async function loadTechHistory() {
+        const select=document.getElementById('tp-history-date');
+        const list=document.getElementById('tp-history-list');
+        const status=document.getElementById('tp-history-status');
+        const panel=document.getElementById('tp-history-panel');
+        if(!select||!list||!status||!panel||panel.classList.contains('hidden')||leavingBoard||currentUserRole!=='tech'||!currentUserId||!currentTechId)return;
+        const selected=select.value;
+        if(!recentHistoryDates().includes(selected)){populateHistoryDates();return void loadTechHistory();}
+        const generation=++historyRequest;
+        const actualUser=currentUserId,actualTech=currentTechId;
+        const stale=()=>generation!==historyRequest||leavingBoard||currentUserRole!=='tech'||currentUserId!==actualUser||currentTechId!==actualTech||panel.classList.contains('hidden');
+        const day=salonDayBounds(new Date(selected+'T12:00:00Z'));
+        list.replaceChildren();
+        status.textContent='Loading history…';
+        try {
+            const rows=[];
+            const pageSize=100;
+            for(let offset=0;;offset+=pageSize){
+                const {data,error}=await supabaseClient.from('tech_notifications')
+                    .select('id,message,created_at')
+                    .eq('recipient_user_id',actualUser).eq('salon_id',SALON_ID).eq('tech_id',actualTech)
+                    .gte('created_at',day.start).lt('created_at',day.end)
+                    .order('created_at',{ascending:false}).order('id',{ascending:false})
+                    .range(offset,offset+pageSize-1);
+                if(stale())return;
+                if(error||!Array.isArray(data))throw new Error('History unavailable');
+                rows.push(...data);
+                if(data.length<pageSize)break;
+            }
+            if(stale())return;
+            status.textContent=rows.length?rows.length+(rows.length===1?' notification':' notifications'):'No notifications on this day.';
+            for(const item of rows){
+                const card=document.createElement('article');card.className='tp-message';
+                const message=document.createElement('div');message.className='tp-message-text';message.textContent=item.message;
+                const time=document.createElement('div');time.className='tp-message-time';
+                time.textContent=new Date(item.created_at).toLocaleString('en-US',{timeZone:INBOX_ZONE,hour:'numeric',minute:'2-digit'});
+                card.append(message,time);list.append(card);
+            }
+        }catch(_){if(!stale())status.textContent='Could not load history. Tap Refresh to retry.';}
+    }
+
     async function startTechSync() {
         createTechDashboard();
         showScreen('tech');
