@@ -3,7 +3,11 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Salon Turn Board</title>
+    <title>VenQueue - Development</title>
+    <meta name="theme-color" content="#142850" />
+    <meta name="application-name" content="VenQueue Dev" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <link rel="stylesheet" href="./style.css" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -174,5 +178,17 @@
     </div>
 
     <script src="./script.js"></script>
+    <!-- Register the PWA worker without caching the live board or auth data. -->
+    <script>
+        if ('serviceWorker' in navigator && window.isSecureContext &&
+            new URLSearchParams(window.location.search).get('view') !== 'tv') {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./sw.js', {
+                    scope: './',
+                    updateViaCache: 'none'
+                }).catch(error => console.warn('VenQueue app registration:', error));
+            });
+        }
+    </script>
 </body>
 </html>
