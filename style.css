@@ -315,3 +315,40 @@ body:not(.tv-view) .tech-token {
 .chip-remove { border: none; background: #ef4444; color: #fff; border-radius: 999px; cursor: pointer; font-weight: 800; padding: 0 6px; }
 
 body.tv-view .middle-split-panel, body.tv-view .bank-section, body.tv-view #home-nav-btn, body.tv-view #settings-btn, body.tv-view #reset-btn, body.tv-view #undo-btn, body.tv-view #redo-btn, body.tv-view #notify-btn { display: none; }
+
+
+/* VenQueue TV - Automatic Scaling */
+
+body.tv-view {
+    --tv-columns: 20;
+    --tv-token-size: min(
+        25vh,
+        calc((100vw - 48px) / var(--tv-columns) - 8px)
+    );
+}
+
+body.tv-view .slots-row {
+    grid-template-columns:
+        repeat(var(--tv-columns), minmax(0, 1fr));
+    gap: 3px;
+}
+
+body.tv-view .slot {
+    min-width: 0;
+    height: clamp(90px, 30vh, 340px);
+}
+
+body.tv-view .tech-token {
+    width: var(--tv-token-size);
+    height: var(--tv-token-size);
+    max-width: 100%;
+    flex-shrink: 0;
+    padding: 1px;
+    font-size: calc(var(--tv-token-size) * 0.23);
+    cursor: default;
+}
+
+body.tv-view .apt-bar {
+    width: min(14px, calc(var(--tv-token-size) * 0.28));
+    height: min(5px, calc(var(--tv-token-size) * 0.1));
+}
