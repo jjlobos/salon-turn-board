@@ -1,6 +1,16 @@
+
 document.addEventListener('DOMContentLoaded', async () => {
-    const SUPABASE_URL = 'https://qgriwceyrndaezgsoges.supabase.co';
-    const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Yh5GDBLv8lycd3zbCkxAcA_qSb4x4vZ';
+    const SUPABASE_URL = 'https://qbziwjfyyoxxbhmhufyf.supabase.co';
+    const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_HZ46dIMz1E9l12CcSiz5mg_ZBBfQmzl';
+
+    // Development environment indicator
+    document.title = 'VenQueue - Development';
+
+    const devBanner = document.createElement('div');
+    devBanner.textContent = 'DEVELOPMENT MODE — TEST DATA ONLY';
+    devBanner.style.cssText = 'background:#fef3c7;color:#92400e;text-align:center;padding:8px;font-size:13px;font-weight:bold;border-radius:6px;margin-bottom:10px;';
+    document.body.prepend(devBanner);
+
 
     const urlParams = new URLSearchParams(window.location.search);
     const SALON_ID = (urlParams.get('salon') || 'perkins-rowe').trim().toLowerCase();
