@@ -39,7 +39,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         'FS': 'Full Set', 'Acr Fill': 'Acrylic Fill', 'Gel X': 'Gel X', 'BG': 'Builder Gel',
         'BG/GelX Fill': 'Builder/GelX Fill', 'Dip': 'Dip Powder', 'HP': 'Hand Polish',
         'FP': 'Toe/Foot Polish', 'CD+File': 'Cut Down & File', 'Wax': 'Wax',
-        'HPGel': 'Gel Hand Polish', 'FPGel': 'Gel Toe/Foot Polish', 'Wax over $30': 'Wax over $30'
+        'HPGel': 'Gel Hand Polish', 'FPGel': 'Gel Toe/Foot Polish', 'Wax over $30': 'Wax over $30',
+        'Repair (toes)': 'Repair (toes)', 'Repair (hands)': 'Repair (hands)'
     };
 
     let SLOT_COUNT = 20;
@@ -69,6 +70,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     let undoStack = [];
     let redoStack = [];
     let selectedTechId = null;
+    // Keep service focus after a move while clearing the actual movement selection.
+    let notificationTargetId = null;
     // Front-desk drafts are private to this browser tab, never board_state.
     const notificationQueue = new Map();
     let sendInFlight = false;
@@ -578,11 +581,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             }).subscribe();
     }
 
-    function recordLogEvent({ action, techName, from, to }) {
+    function recordLogEvent({ action, techName, techId, from, to }) {
         if (!isEditor) return;
         const today = formatDateKey();
         const log = getTurnLogForDate(today);
-        log.push({ timestamp: formatTimestamp(), iso: new Date().toISOString(), action, techName: techName || '—', from: from || '—', to: to || '—' });
+        log.push({ timestamp: formatTimestamp(), iso: new Date().toISOString(), action, techName: techName || '—', techId: techId || null, from: from || '—', to: to || '—' });
         saveTurnLogForDate(today, log);
         scheduleSaveTurnLog(today, log);
         if (selectedLogDate === today) renderTurnLog();
@@ -709,7 +712,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const from = formatLocation(tech.section, tech.slot);
         tech.section = 'bank'; tech.slot = null;
         packAllActiveColumns();
-        recordLogEvent({ action: 'Clocked Out', techName: tech.name, from, to: 'Not Working' });
+        recordLogEvent({ action: 'Clocked Out', techName: tech.name, techId: tech.id, from, to: 'Not Working' });
     }
 
     function moveTechToColumn(techId, targetSection, targetColumn) {
@@ -732,7 +735,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (fromSection === 'bank' && moving.section !== 'bank') action = 'Checked In';
         else if (fromSection === 'waiting' && moving.section === 'working') action = 'Started Turn';
         else if (fromSection === 'working' && moving.section === 'waiting') action = 'Finished Turn';
-        recordLogEvent({ action, techName: moving.name, from, to: formatLocation(moving.section, moving.slot) });
+        recordLogEvent({ action, techName: moving.name, techId: moving.id, from, to: formatLocation(moving.section, moving.slot) });
+        // A real new turn creates a draft call even without services. It never sends automatically.
+        if (action === 'Started Turn' && !retryBatch && activeTech(moving.id)) {
+            getQueueEntry(moving.id).autoTurn = true;
+        }
     }
 
     function buildTracks() {
@@ -772,8 +779,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 slot.onclick = () => {
                     if (!isEditor || sendInFlight || !selectedTechId) return;
                     lastTokenTap = null;
-                    moveTechToColumn(selectedTechId, section, i);
+                    const movedId = selectedTechId;
+                    moveTechToColumn(movedId, section, i);
                     selectedTechId = null;
+                    notificationTargetId = activeTech(movedId) ? movedId : null;
                     commitBoardChange();
                 };
                 el.appendChild(slot);
@@ -832,11 +841,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (lastTokenTap && lastTokenTap.id === tech.id && now - lastTokenTap.at <= 400) {
                             // Restore pre-double-tap selection and cycle exactly once.
                             selectedTechId = lastTokenTap.previousSelection;
+                            notificationTargetId = lastTokenTap.previousNotificationTarget || null;
                             cycleAppointmentMarks(tech.id);
                             return;
                         }
-                        lastTokenTap = { id: tech.id, at: now, previousSelection: selectedTechId };
+                        lastTokenTap = { id: tech.id, at: now, previousSelection: selectedTechId, previousNotificationTarget: notificationTargetId };
                         selectedTechId = selectedTechId === tech.id ? null : tech.id;
+                        notificationTargetId = null;
+                        if (!retryBatch && !queueNoticeIsError) setQueueNotice('');
                         // Keep the same DOM node alive for a second tap.
                         updateTechSelection();
                     };
@@ -874,6 +886,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (selectedTechId && selectedTechId !== tech.id) {
                         moveTechToBank(selectedTechId);
                         selectedTechId = null;
+                        notificationTargetId = null;
                         commitBoardChange();
                         return;
                     }
@@ -881,6 +894,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (activeCount < SLOT_COUNT) {
                         moveTechToColumn(tech.id, 'waiting', activeCount);
                         selectedTechId = null;
+                        // A clock-in alone should not offer a turn call.
+                        notificationTargetId = null;
                         commitBoardChange();
                     }
                 };
@@ -895,6 +910,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         lastTokenTap = null;
         redoStack.push(cloneState(boardState));
         boardState = undoStack.pop();
+        selectedTechId = null;
+        notificationTargetId = null;
         commitBoardChange();
     });
     document.getElementById('redo-btn')?.addEventListener('click', () => {
@@ -902,12 +919,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         lastTokenTap = null;
         undoStack.push(cloneState(boardState));
         boardState = redoStack.pop();
+        selectedTechId = null;
+        notificationTargetId = null;
         commitBoardChange();
     });
     // ----- Staff notification queue -----
     function activeTech(id) {
         const matches = boardState.filter(t => t.id === id);
         return matches.length === 1 && ['waiting','working'].includes(matches[0].section) ? matches[0] : null;
+    }
+    function serviceTarget() { return activeTech(selectedTechId || notificationTargetId); }
+    // A completed manual move can be called without an extra Turn-button tap.
+    // Only use the fallback when no other technicians are queued.
+    function quickCallTarget() {
+        if (retryBatch || notificationQueue.size || selectedTechId || !notificationTargetId) return null;
+        return activeTech(notificationTargetId);
     }
     function removeQueueEntry(id) {
         const group = notificationQueue.get(id)?.group;
@@ -920,10 +946,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     function pruneNotificationQueue() {
         if (!canAccessLog() || retryBatch || sendInFlight) return;
         let removed = false;
-        for (const id of notificationQueue.keys()) {
-            if (!activeTech(id)) { removeQueueEntry(id); removed = true; }
+        for (const [id,entry] of notificationQueue) {
+            const tech = activeTech(id);
+            if (!tech) { removeQueueEntry(id); removed = true; continue; }
+            // Undoing or finishing a started turn removes its auto-only call.
+            if (entry.autoTurn && tech.section !== 'working') {
+                entry.autoTurn = false;
+                if (!entry.codes.size && !entry.explicit) { removeQueueEntry(id); removed = true; }
+            }
         }
         if (selectedTechId && !activeTech(selectedTechId)) selectedTechId = null;
+        if (notificationTargetId && !activeTech(notificationTargetId)) notificationTargetId = null;
         if (removed) setQueueNotice('Removed pending calls for technicians no longer active.', true);
     }
     function setQueueNotice(text, isError = false) {
@@ -939,24 +972,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     function getQueueEntry(id) {
         let entry = notificationQueue.get(id);
         if (!entry) {
-            entry = { codes: new Set(), kind: 'turn', explicit: false, group: null };
+            entry = { codes: new Set(), kind: 'turn', explicit: false, autoTurn: false, group: null };
             notificationQueue.set(id, entry);
         }
         return entry;
     }
     function toggleQueueService(code) {
-        if (!isEditor || sendInFlight || retryBatch || !activeTech(selectedTechId)) return;
-        const entry = getQueueEntry(selectedTechId);
+        if (!isEditor || sendInFlight || retryBatch) return;
+        const target = serviceTarget();
+        if (!target) { setQueueNotice('Select a technician first, then tap a service.'); return; }
+        const entry = getQueueEntry(target.id);
         if (entry.codes.has(code)) entry.codes.delete(code);
         else entry.codes.add(code);
-        if (!entry.codes.size && !entry.explicit) removeQueueEntry(selectedTechId);
+        if (!entry.codes.size && !entry.explicit && !entry.autoTurn) removeQueueEntry(target.id);
         setQueueNotice('');
         updateNotificationQueueUI();
     }
     function setQueueKind(kind) {
-        if (!isEditor || sendInFlight || retryBatch || !activeTech(selectedTechId)) return;
-        const entry = getQueueEntry(selectedTechId);
-        if (entry.kind === kind && entry.explicit && !entry.codes.size) removeQueueEntry(selectedTechId);
+        if (!isEditor || sendInFlight || retryBatch) return;
+        const target = serviceTarget();
+        if (!target) { setQueueNotice('Select a technician first.'); return; }
+        const entry = getQueueEntry(target.id);
+        if (entry.kind === kind && entry.explicit && !entry.codes.size && !entry.autoTurn) removeQueueEntry(target.id);
         else { entry.kind = kind; entry.explicit = true; }
         setQueueNotice('');
         updateNotificationQueueUI();
@@ -964,11 +1001,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateNotificationQueueUI() {
         const notify = document.getElementById('notify-btn');
         if (!notify || !canAccessLog()) return;
-        const count = retryBatch ? retryBatch.items.length : notificationQueue.size;
+        const quick = quickCallTarget();
+        const count = retryBatch ? retryBatch.items.length : (notificationQueue.size || (quick ? 1 : 0));
         const controls = !!document.getElementById('clear-queue-btn');
         if (!controls) return;
         const locked = !isEditor || sendInFlight || !!retryBatch;
-        const selected = activeTech(selectedTechId);
+        const selected = serviceTarget();
         const entry = selected && notificationQueue.get(selected.id);
         notify.disabled = !isEditor || sendInFlight || count === 0;
         notify.textContent = sendInFlight ? 'Sending…' : retryBatch ? 'Retry (' + count + ')' : count ? 'Notify (' + count + ')' : 'Notify';
@@ -980,18 +1018,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         clear.classList.toggle('hidden', !isEditor);
         together.classList.toggle('hidden', !isEditor);
         document.querySelectorAll('.btn-svc').forEach(b => {
-            b.disabled = locked || !selected;
+            b.disabled = locked;
             b.classList.toggle('selected', !!entry?.codes.has(b.dataset.code));
         });
         document.querySelectorAll('[data-queue-kind]').forEach(b => {
-            b.disabled = locked || !selected;
+            b.disabled = locked;
             b.classList.toggle('selected', !!entry && entry.kind === b.dataset.queueKind);
         });
         const banner = document.getElementById('selected-tech-banner');
         if (banner) banner.textContent = selected ? selected.name + (entry?.codes.size ? ' • ' + [...entry.codes].join(' + ') : '') : 'Select tech to apply services';
         for (const token of document.querySelectorAll('.tech-token')) {
             token.querySelector('.queue-token-label')?.remove();
-            const pending = notificationQueue.get(token.dataset.techId);
+            const pending = notificationQueue.get(token.dataset.techId) ||
+                (quick?.id === token.dataset.techId ? {codes:new Set(),kind:'turn',group:null} : null);
+            token.classList.toggle('service-focused', !selectedTechId && selected?.id === token.dataset.techId);
             token.classList.toggle('has-pending-call', !!pending);
             if (!pending) continue;
             const label = document.createElement('span');
@@ -1074,7 +1114,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function sendNotificationQueue() {
         if (!isEditor || sendInFlight) return;
         pruneNotificationQueue();
-        if (!retryBatch && !notificationQueue.size) return;
+        if (!retryBatch && !notificationQueue.size) {
+            const quick = quickCallTarget();
+            if (!quick) return;
+            getQueueEntry(quick.id).explicit = true;
+        }
         sendInFlight = true;
         setQueueNotice('');
         updateNotificationQueueUI();
@@ -1104,8 +1148,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (Number(data?.sent) !== batch.items.length) throw new Error('Send confirmation was incomplete.');
             retryBatch = null; storeRetryBatch();
             notificationQueue.clear();
+            notificationTargetId = null;
             for (const item of batch.items) {
-                recordLogEvent({action:'Notification Sent', techName:boardState.find(t=>t.id===item.tech_id)?.name || item.tech_id,
+                recordLogEvent({action:'Notification Sent', techId:item.tech_id, techName:boardState.find(t=>t.id===item.tech_id)?.name || item.tech_id,
                     from:item.service_codes.join(' + ') || 'Call', to:item.message});
             }
             setQueueNotice('Sent ' + batch.items.length + (batch.items.length === 1 ? ' notification.' : ' notifications.'));
@@ -1122,6 +1167,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (retryBatch && !confirm('This send was not confirmed and might already have been delivered. Clear the saved batch anyway?')) return;
         retryBatch = null; storeRetryBatch();
         notificationQueue.clear();
+        notificationTargetId = null;
         setQueueNotice('');
         updateNotificationQueueUI();
     }
@@ -1132,7 +1178,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             #notify-btn:not(.queue-ready) { background:#fff; color:#1d4ed8; border-color:#2563eb; }
             #notify-btn:disabled:not(.queue-ready) { opacity:1; cursor:default; }
             #notify-btn.queue-ready { background:#2563eb; color:#fff; }
-            #clear-queue-btn:disabled,#together-queue-btn:disabled,.queue-kind:disabled,.btn-svc:disabled { opacity:.48; cursor:default; }
+            #clear-queue-btn:disabled,#together-queue-btn:disabled,.queue-kind:disabled { opacity:.48; cursor:default; }
+            .btn-svc:disabled { opacity:1; cursor:default; }
+            .tech-token.service-focused:not(.selected) { outline:3px dashed #60a5fa; outline-offset:2px; }
+            @media (any-pointer:coarse) {
+                #app-shell .header-left button, #app-shell .queue-kind { min-height:44px; }
+            }
             .has-pending-call { flex-direction:column; gap:2px; }
             .queue-token-label { font-size:clamp(8px,0.75vw,11px); line-height:1.05; max-width:94%; overflow:hidden; overflow-wrap:anywhere; max-height:2.2em; font-weight:800; text-align:center; }
             #notification-queue-status { margin:0 0 8px; padding:8px 12px; border-radius:6px; background:#eff6ff; color:#1d4ed8; font-size:13px; font-weight:700; overflow-wrap:anywhere; }
@@ -1158,7 +1209,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         for (const [kind,text] of [['turn','Turn'],['appointment','Request apt']]) {
             const b=document.createElement('button');b.type='button';b.className='queue-kind';b.dataset.queueKind=kind;b.textContent=text;b.onclick=()=>setQueueKind(kind);kinds.append(b);
         }
-        document.getElementById('services-grid')?.before(kinds);
+        const serviceGrid = document.getElementById('services-grid');
+        serviceGrid?.before(kinds);
+        if (serviceGrid && !serviceGrid.querySelector('[data-code="Repair (toes)"]')) {
+            const repairs = document.createElement('div');
+            repairs.className = 'service-row';
+            for (const code of ['Repair (toes)','Repair (hands)']) {
+                const button = document.createElement('button');
+                button.type='button';button.className='btn-svc';button.dataset.code=code;
+                button.textContent=code;button.onclick=()=>toggleQueueService(code);
+                repairs.appendChild(button);
+            }
+            serviceGrid.appendChild(repairs);
+        }
         const modal=document.createElement('div');modal.id='queue-group-modal';modal.className='modal-backdrop hidden';
         modal.innerHTML='<div class="modal-card" role="dialog" aria-modal="true" aria-label="Together"><div class="modal-header"><h3>Choose technicians working together</h3><button type="button" class="btn-history" id="queue-group-cancel">Cancel</button></div><div id="queue-group-list"></div><button type="button" id="queue-group-confirm" class="btn-notify">Apply Together</button></div>';
         document.body.append(modal);
@@ -1176,6 +1239,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         pushUndoSnapshot();
         boardState = boardState.map(t => ({ ...t, section: 'bank', slot: null, aptMarks: 0 }));
         selectedTechId = null;
+        notificationTargetId = null;
         recordLogEvent({ action: 'Reset Board', techName: 'All', from: 'Active', to: 'Not Working' });
         commitBoardChange();
     });
