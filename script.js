@@ -1260,8 +1260,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const tech = activeTech(id);
             if (!tech) throw new Error('A queued technician is no longer active.');
             const codes = [...entry.codes];
-            let message = tech.name + (entry.kind === 'appointment' ? ', request apt' : ", it's your turn");
-            if (codes.length) message += '\n' + codes.map(c => serviceTranslations[c] || c).join(' + ');
+            const services = codes.map(c => serviceTranslations[c] || c).join(' + ');
+            let message = entry.kind === 'appointment'
+                ? 'Appointment request' + (services ? ': ' + services : '\nPlease see the front desk.')
+                : services ? 'Service assigned: ' + services : 'Please see the front desk.';
             if (entry.group) {
                 const companions = [...notificationQueue].filter(([other,e]) => other !== id && e.group === entry.group)
                     .map(([other]) => activeTech(other)?.name).filter(Boolean);
@@ -1382,7 +1384,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const status=document.createElement('div');status.id='notification-queue-status';status.className='hidden';status.setAttribute('role','status');
         document.getElementById('board-container')?.prepend(status);
         const kinds=document.createElement('div');kinds.id='queue-kind-controls';
-        for (const [kind,text] of [['turn','Turn'],['appointment','Request apt']]) {
+        for (const [kind,text] of [['turn','Service'],['appointment','Request apt']]) {
             const b=document.createElement('button');b.type='button';b.className='queue-kind';b.dataset.queueKind=kind;b.textContent=text;b.onclick=()=>setQueueKind(kind);kinds.append(b);
         }
         const serviceGrid = document.getElementById('services-grid');
@@ -1497,6 +1499,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             #tech-screen .tp-push-settings { padding:12px 0 16px; margin:0 0 12px; border-bottom:1px solid #e2e8f0; }
             #tech-screen .tp-push-button { margin-top:10px; width:100%; background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe; }
             #tech-screen .tp-push-button:disabled { opacity:.65; cursor:default; }
+            #tech-screen .tp-inbox-expand { width:100%; margin-top:8px; }
             #tech-screen .tp-card h2 { font-size:17px; margin:0 0 8px; }
             #tech-screen .tp-message { padding:12px; margin:10px 0; background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; }
             #tech-screen .tp-message-text { white-space:pre-line; font-weight:700; font-size:15px; line-height:1.45; overflow-wrap:anywhere; }
@@ -1521,13 +1524,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 <p class="tp-detail" id="tp-slot"></p>
             </div>
             <div class="tp-card">
-                <h2>Notifications</h2>
+                <h2>Today’s notifications</h2>
                 <div class="tp-push-settings">
                     <p class="tp-detail" id="tp-push-status" role="status">Checking notification settings…</p>
                     <button class="tp-button tp-push-button" type="button" id="tp-push-button" disabled>Please wait…</button>
                 </div>
                 <p class="tp-detail hidden" id="tp-inbox-error" role="alert"></p>
                 <div id="tp-inbox" aria-live="polite"><p class="tp-detail">Loading notifications…</p></div>
+                <button class="tp-button tp-inbox-expand hidden" id="tp-inbox-expand" type="button" aria-controls="tp-inbox" aria-expanded="false">Show all today</button>
             </div>
             <button class="tp-button tp-board" type="button" id="tp-viewboard">View turn board</button>
             <div class="tp-caption" id="tp-last-checked"></div>
@@ -1537,6 +1541,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('tp-greeting').textContent = currentTechName ? 'Hi, ' + currentTechName : 'My status';
         document.getElementById('tp-signout').onclick = signOut;
         document.getElementById('tp-push-button').onclick = handlePushButton;
+        document.getElementById('tp-inbox-expand').onclick = toggleInboxExpanded;
         document.getElementById('tp-viewboard').onclick = () => {
             window.location.search = '?salon=' + encodeURIComponent(SALON_ID) + '&screen=board';
         };
@@ -1591,37 +1596,116 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    // Both configured salons are in Central Time. Keep a single salon day even
+    // when a technician's phone is set to a different timezone.
+    const INBOX_ZONE = 'America/Chicago';
+    const inboxDateFormatter = new Intl.DateTimeFormat('en-CA', {
+        timeZone:INBOX_ZONE, year:'numeric', month:'2-digit', day:'2-digit'
+    });
+    let inboxDayKey = '';
+    let inboxExpanded = false;
+    let inboxRefreshAgain = false;
+
+    function inboxDateKey(date) {
+        const parts = Object.fromEntries(inboxDateFormatter.formatToParts(date).map(p=>[p.type,p.value]));
+        return parts.year + '-' + parts.month + '-' + parts.day;
+    }
+
+    function salonDayBounds(now = new Date()) {
+        const key = inboxDateKey(now);
+        const parts = key.split('-').map(Number);
+        const nominal = Date.UTC(parts[0],parts[1]-1,parts[2]);
+        const next = new Date(nominal + 86400000).toISOString().slice(0,10);
+        // Binary search UTC for the start of each local calendar date.
+        // Handles 23-hour and 25-hour days without a fixed-offset assumption.
+        function startOf(day) {
+            const anchor = Date.parse(day + 'T00:00:00Z');
+            let low = anchor - 86400000, high = anchor + 86400000;
+            while (high-low > 1000) {
+                const mid = Math.floor((low+high)/2000)*1000;
+                if (inboxDateKey(new Date(mid)) < day) low=mid;
+                else high=mid;
+            }
+            return new Date(high).toISOString();
+        }
+        return {key,start:startOf(key),end:startOf(next)};
+    }
+
+    function toggleInboxExpanded() {
+        inboxExpanded = !inboxExpanded;
+        const button = document.getElementById('tp-inbox-expand');
+        button.textContent = inboxExpanded ? 'Show latest 4' : 'Show all today';
+        button.setAttribute('aria-expanded',String(inboxExpanded));
+        if (inboxRefreshing) inboxRefreshAgain = true;
+        else void refreshTechInbox();
+    }
+
     async function refreshTechInbox() {
         if (inboxRefreshing || leavingBoard || currentUserRole !== 'tech' || !currentUserId) return;
         inboxRefreshing = true;
         const list = document.getElementById('tp-inbox');
         const status = document.getElementById('tp-inbox-error');
+        const button = document.getElementById('tp-inbox-expand');
         try {
-            const {data,error} = await supabaseClient.from('tech_notifications')
-                .select('id,message,created_at')
-                .eq('recipient_user_id',currentUserId).eq('salon_id',SALON_ID).eq('tech_id',currentTechId)
-                .order('created_at',{ascending:false}).limit(30);
-            if (error || !Array.isArray(data)) throw new Error(error?.message || 'Inbox unavailable');
-            if (leavingBoard) return;
+            const day = salonDayBounds();
+            if (inboxDayKey !== day.key) {
+                inboxDayKey = day.key;
+                inboxExpanded = false;
+                inboxSignature = null;
+                list.replaceChildren();
+                button.classList.add('hidden');
+                button.setAttribute('aria-expanded','false');
+            }
+            const expanded = inboxExpanded;
+            const rows = [];
+            const pageSize = expanded ? 100 : 5;
+            // Fetch five to know whether an Expand button is needed. Expanded
+            // mode paginates the entire salon day rather than silently limiting to 30.
+            for (let offset=0;;offset+=pageSize) {
+                const {data,error} = await supabaseClient.from('tech_notifications')
+                    .select('id,message,created_at')
+                    .eq('recipient_user_id',currentUserId).eq('salon_id',SALON_ID).eq('tech_id',currentTechId)
+                    .gte('created_at',day.start).lt('created_at',day.end)
+                    .order('created_at',{ascending:false}).order('id',{ascending:false})
+                    .range(offset,offset+pageSize-1);
+                if (error || !Array.isArray(data)) throw new Error(error?.message || 'Inbox unavailable');
+                if (leavingBoard) return;
+                if (expanded !== inboxExpanded || day.key !== inboxDateKey(new Date())) {
+                    inboxRefreshAgain = true; return;
+                }
+                rows.push(...data);
+                if (!expanded || data.length < pageSize) break;
+            }
+            const data = expanded ? rows : rows.slice(0,4);
+            const hasMore = rows.length > 4;
             status.classList.add('hidden');
-            const signature = JSON.stringify(data);
+            button.textContent = expanded ? 'Show latest 4' : 'Show all today';
+            button.setAttribute('aria-expanded',String(expanded));
+            button.classList.toggle('hidden',!hasMore);
+            const signature = JSON.stringify([day.key,expanded,data]);
             if (signature === inboxSignature) return;
             inboxSignature = signature;
             list.replaceChildren();
             if (!data.length) {
-                const empty = document.createElement('p');empty.className='tp-detail';empty.textContent='No notifications yet.';list.append(empty);
+                const empty = document.createElement('p');empty.className='tp-detail';empty.textContent='No notifications today.';list.append(empty);
             } else for (const item of data) {
                 const card = document.createElement('article');card.className='tp-message';
                 const message = document.createElement('div');message.className='tp-message-text';message.textContent=item.message;
                 const time = document.createElement('div');time.className='tp-message-time';
-                time.textContent=new Date(item.created_at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+                time.textContent=new Date(item.created_at).toLocaleString('en-US',{timeZone:INBOX_ZONE,hour:'numeric',minute:'2-digit'});
                 card.append(message,time);list.append(card);
             }
         } catch (err) {
             status.textContent='Unable to refresh your notifications. Retrying automatically.';
             status.classList.remove('hidden');
             if (inboxSignature === null) list.textContent='';
-        } finally { inboxRefreshing = false; }
+        } finally {
+            inboxRefreshing = false;
+            if (inboxRefreshAgain) {
+                inboxRefreshAgain = false;
+                void refreshTechInbox();
+            }
+        }
     }
     async function startTechSync() {
         createTechDashboard();

@@ -1,4 +1,4 @@
-/* VenQueue development PWA: v2. No caching of authenticated data. */
+/* VenQueue development PWA: v3. No caching of authenticated data. */
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('push', event => {
@@ -6,9 +6,11 @@ self.addEventListener('push', event => {
         let data = {};
         try { data = event.data?.json() || {}; } catch (_) {}
         const id = typeof data.id === 'string' && /^[0-9a-f-]{36}$/i.test(data.id) ? data.id : 'turn-alert';
-        // No employee names or private service details on the lock screen.
+        // Only the verified, encrypted inbox message supplied by the push backend.
+        const message = typeof data.body === 'string' && data.body.trim()
+            ? [...data.body.trim()].slice(0,500).join('') : 'You have a new service notification.';
         await self.registration.showNotification('VenQueue', {
-            body: 'You have a new turn notification. Open VenQueue for details.',
+            body: message,
             icon: '/app-icon-192.png',
             tag: 'venqueue-' + id,
             data: {url:'/?screen=tech'}
