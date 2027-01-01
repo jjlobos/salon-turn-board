@@ -14,6 +14,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     const isTvLocked = (urlParams.get('view') || '').trim().toLowerCase() === 'tv';
     const initialScreen = (urlParams.get('screen') || '').trim().toLowerCase();
     const freshLogin = urlParams.get('signedin') === '1';
+    // Capture link type before Supabase processes and clears the URL fragment.
+    const authMode = urlParams.get('auth') || '';
+    const authFragment = new URLSearchParams(window.location.hash.slice(1));
+    const authLinkError = ['error','error_code','error_description'].some(k=>urlParams.has(k)||authFragment.has(k));
+    const initialRecovery = authFragment.get('type') === 'recovery';
+    let initialRecoveryToken = initialRecovery ? authFragment.get('access_token') : null;
+    let recoveryEventUserId = null;
+    let recoveryUserId = null;
+    let authFlowBusy = false;
+    const RECOVERY_MARKER = 'vq_development_recovery';
+    const AUTH_ORIGIN = 'https://tech-notifications-salon-turn-board.jjlobos13.workers.dev';
+
     const SALON_NAMES = {
         'perkins-rowe': 'Venetian Nail Spa — Perkins Rowe',
         'boss-salon-1': 'Venetian Nail Spa — Vintage Park'
@@ -32,6 +44,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 isTvLocked ? { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } } : {}
             )
             : null;
+
+    if (supabaseClient && !isTvLocked) {
+        // Synchronous listener: never make an Auth API call inside this callback.
+        supabaseClient.auth.onAuthStateChange((event,session)=>{
+            if(event==='PASSWORD_RECOVERY' && session?.user?.id) recoveryEventUserId=session.user.id;
+        });
+    }
 
     const DEFAULT_TRANSLATIONS = {
         'GM': 'Gel Mani', 'BM': 'Basic Mani', 'VM': 'Venetian Mani', 'SeaM': 'Seacret Mani',
@@ -119,6 +138,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         showScreen('auth');
         const el = document.getElementById('auth-error');
         if (el) el.innerText = message;
+        if(isTvLocked) document.querySelector('.vq-auth-links')?.classList.add('hidden');
     }
     function syncStatus(message) {
         let el = document.getElementById('board-sync-status');
@@ -168,6 +188,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.body.classList.toggle('tv-view', isTvLocked || techBoard);
         document.body.classList.toggle('tech-board-view', techBoard);
         document.getElementById('auth-screen')?.classList.toggle('hidden', name !== 'auth');
+        document.getElementById('auth-extra-screen')?.classList.toggle('hidden', name !== 'auth-extra');
         document.getElementById('home-screen')?.classList.toggle('hidden', name !== 'home');
         document.getElementById('app-shell')?.classList.toggle('hidden', name !== 'board');
         document.getElementById('tech-screen')?.classList.toggle('hidden', name !== 'tech');
@@ -330,6 +351,29 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
+        const recoverySession = sessionData?.session;
+        if (authMode === 'recovery' || initialRecovery || recoveryEventUserId || readRecoveryMarker(recoverySession?.user?.id)) {
+            await preparePasswordRecovery(recoverySession,sessionError);
+            return null;
+        }
+        if (authMode === 'reset-done') {
+            cleanAuthCallback();
+            showScreen('auth');
+            const notice=document.getElementById('auth-error');
+            notice.textContent='Password updated. Sign in with your new password.';
+            notice.style.color='#166534';
+            return null;
+        }
+        if (authMode === 'confirm') {
+            cleanAuthCallback();
+            if(authLinkError || !recoverySession) {
+                showAuthError(authLinkError ? 'Verification link expired or invalid. Request another email.' : 'If your email is verified, sign in to continue.');
+                return null;
+            }
+            const clean=new URL(window.location.href);
+            clean.searchParams.delete('auth');
+            window.history.replaceState(null,'',clean.href);
+        }
         if (sessionError) {
             showAuthError('Could not verify your login. Please sign in again.');
             return null;
@@ -411,7 +455,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         e.preventDefault();
         if (!supabaseClient || isTvLocked) return;
         const errEl = document.getElementById('auth-error');
-        if (errEl) errEl.innerText = '';
+        if (errEl) { errEl.innerText = ''; errEl.style.color=''; }
         const email = document.getElementById('login-email').value.trim();
         const password = document.getElementById('login-password').value;
         const submit = e.currentTarget.querySelector('button[type="submit"]');
@@ -422,12 +466,217 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Reload with a fresh-login marker so routing can use the verified role.
             // Admin/manager/front-desk bookmarks keep their existing behavior.
             const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.delete('auth');
+            for(const key of ['error','error_code','error_description','code'])nextUrl.searchParams.delete(key);
+            nextUrl.hash='';
+            clearRecovery();
             nextUrl.searchParams.set('signedin', '1');
             window.location.replace(nextUrl.href);
         } catch (error) {
             if (errEl) errEl.innerText = error.message || 'Sign in failed. Please try again.';
             if (submit) submit.disabled = false;
         }
+    });
+
+    function readRecoveryMarker(userId) {
+        if (!userId) return false;
+        try {
+            const marker=JSON.parse(sessionStorage.getItem(RECOVERY_MARKER)||'null');
+            return marker?.id===userId && typeof marker.at==='number' &&
+                Date.now()-marker.at>=0 && Date.now()-marker.at<30*60*1000;
+        } catch (_) { return false; }
+    }
+    function markRecovery(userId) {
+        try {sessionStorage.setItem(RECOVERY_MARKER,JSON.stringify({id:userId,at:Date.now()}));}catch(_){}
+    }
+    function clearRecovery() {
+        recoveryUserId=null;recoveryEventUserId=null;initialRecoveryToken=null;
+        try{sessionStorage.removeItem(RECOVERY_MARKER);}catch(_){}
+    }
+    function authMessage(text,bad=false) {
+        const el=document.getElementById('vq-auth-message');
+        el.textContent=text;
+        el.classList.toggle('error',bad);
+        el.classList.toggle('hidden',!text);
+    }
+    function authFlowSetBusy(busy) {
+        authFlowBusy=busy;
+        const section=document.getElementById('auth-extra-screen');
+        section.setAttribute('aria-busy',String(busy));
+        for(const el of section.querySelectorAll('button,input')) el.disabled=busy;
+    }
+    function authFormMode(mode,email='') {
+        if(isTvLocked||authFlowBusy)return;
+        const titles={signup:'Create technician account',forgot:'Forgot your password?',resend:'Resend verification email',recovery:'Set a new password'};
+        document.getElementById('vq-auth-title').textContent=titles[mode];
+        for(const m of Object.keys(titles)) {
+            document.getElementById('vq-auth-'+m).classList.toggle('hidden',m!==mode);
+        }
+        const field=document.getElementById('vq-'+mode+'-email');
+        if(field&&email)field.value=email;
+        for(const el of document.querySelectorAll('#auth-extra-screen input[type=password]'))el.value='';
+        authMessage('');
+        showScreen('auth-extra');
+    }
+    function loginEmail() {return document.getElementById('login-email').value.trim();}
+    function passwordError(password,confirmation) {
+        if(password.length<12)return 'Use at least 12 characters for your password.';
+        if(password.length>128)return 'Use no more than 128 characters.';
+        if(password!==confirmation)return 'Your passwords do not match.';
+        return '';
+    }
+    function authErrorText(err) {
+        if(err?.status===429||String(err?.code||'').includes('rate_limit'))return 'Too many requests. Please wait a few minutes and try again.';
+        if(err?.code==='signup_disabled')return 'New accounts are not enabled yet. Please contact your manager.';
+        if(err?.code==='weak_password')return 'Please choose a stronger password.';
+        if(err?.code==='same_password')return 'Please choose a different password.';
+        return 'Could not complete this request. Check your connection and try again.';
+    }
+    function cleanAuthCallback() {
+        const u=new URL(window.location.href);
+        u.hash='';
+        for(const k of ['error','error_code','error_description','code','access_token','refresh_token'])u.searchParams.delete(k);
+        window.history.replaceState(null,'',u.href);
+    }
+
+    // Supabase verifies the email link and establishes a recovery session.
+    // A mere query parameter is not enough to display the password change form.
+    async function preparePasswordRecovery(session, sessionError) {
+        authFormMode('recovery');
+        const form=document.getElementById('vq-recovery-form');
+        const explanation=document.getElementById('vq-recovery-explanation');
+        const newLink=document.getElementById('vq-recovery-new-link');
+        form.classList.add('hidden');newLink.classList.remove('hidden');
+        explanation.textContent='Open the latest password reset email to continue.';
+        const id=session?.user?.id;
+        const proven=!!id&&(recoveryEventUserId===id ||
+            (initialRecovery&&initialRecoveryToken&&initialRecoveryToken===session.access_token) ||
+            readRecoveryMarker(id));
+        initialRecoveryToken=null;
+        cleanAuthCallback();
+        if(authLinkError||sessionError||!proven) {
+            authMessage('This reset link is invalid or has expired. Request a new email.',true);
+            return;
+        }
+        authFlowSetBusy(true);
+        authMessage('Verifying your reset link…');
+        try {
+            const verified=await supabaseClient.auth.getUser(session.access_token);
+            if(verified.error||verified.data?.user?.id!==id)throw new Error('Invalid recovery session.');
+            recoveryUserId=id;markRecovery(id);currentUserId=id;
+            explanation.textContent='Choose a new password for '+(verified.data.user.email||'your account')+'.';
+            form.classList.remove('hidden');newLink.classList.add('hidden');
+            authMessage('');
+        } catch (_) {
+            authMessage('We could not verify the reset link. Request a new email and try again.',true);
+        } finally {authFlowSetBusy(false);}
+    }
+    async function returnToSignIn() {
+        if(authFlowBusy)return;
+        // A verified recovery session should not accidentally enter the board.
+        if(recoveryUserId) {
+            authFlowSetBusy(true);
+            try {
+                const {error}=await supabaseClient.auth.signOut({scope:'local'});
+                if(error)throw error;
+                clearRecovery();
+                window.location.replace(window.location.pathname);
+            } catch (_) {authMessage('Could not end this recovery session. Check your connection and try again.',true);}
+            finally{authFlowSetBusy(false);}
+            return;
+        }
+        for(const el of document.querySelectorAll('#auth-extra-screen input[type=password]'))el.value='';
+        showScreen('auth');
+    }
+
+    document.getElementById('vq-open-signup')?.addEventListener('click',()=>authFormMode('signup',loginEmail()));
+    document.getElementById('vq-open-forgot')?.addEventListener('click',()=>authFormMode('forgot',loginEmail()));
+    document.getElementById('vq-open-resend')?.addEventListener('click',()=>authFormMode('resend',loginEmail()));
+    document.getElementById('vq-auth-back')?.addEventListener('click',returnToSignIn);
+    document.getElementById('vq-recovery-new-link')?.addEventListener('click',()=>authFormMode('forgot',loginEmail()));
+    document.getElementById('vq-signup-resend')?.addEventListener('click',()=>authFormMode('resend',document.getElementById('vq-signup-email').value.trim()));
+
+    document.getElementById('vq-auth-signup')?.addEventListener('submit',async e=>{
+        e.preventDefault();
+        if(!supabaseClient||authFlowBusy||isTvLocked)return;
+        const email=document.getElementById('vq-signup-email').value.trim();
+        const password=document.getElementById('vq-signup-password').value;
+        const confirmation=document.getElementById('vq-signup-confirm').value;
+        const invalid=passwordError(password,confirmation);
+        if(invalid){authMessage(invalid,true);return;}
+        authFlowSetBusy(true);authMessage('Creating your account…');
+        try{
+            const {data,error}=await supabaseClient.auth.signUp({email,password,
+                options:{emailRedirectTo:AUTH_ORIGIN+'/?auth=confirm'}});
+            if(error)throw error;
+            if(data?.session) {
+                // Do not continue through the self-signup path if email
+                // confirmation was accidentally disabled in project settings.
+                const signedOut=await supabaseClient.auth.signOut({scope:'local'});
+                if(signedOut.error)throw signedOut.error;
+                authMessage('Email verification must be enabled by your administrator before self-registration.',true);
+                return;
+            }
+            document.getElementById('login-email').value=email;
+            document.getElementById('vq-signup-password').value='';
+            document.getElementById('vq-signup-confirm').value='';
+            authMessage('If this email can be registered, a verification link will arrive shortly. Open it, then submit your salon request. Check spam if needed.');
+        }catch(error){authMessage(authErrorText(error),true);}
+        finally{authFlowSetBusy(false);}
+    });
+    document.getElementById('vq-auth-forgot')?.addEventListener('submit',async e=>{
+        e.preventDefault();
+        if(!supabaseClient||authFlowBusy||isTvLocked)return;
+        const email=document.getElementById('vq-forgot-email').value.trim();
+        authFlowSetBusy(true);authMessage('Requesting a reset email…');
+        try {
+            const {error}=await supabaseClient.auth.resetPasswordForEmail(email,{redirectTo:AUTH_ORIGIN+'/?auth=recovery'});
+            if(error)throw error;
+            authMessage('If an account exists for this address, a password reset link will arrive shortly. Check spam if needed.');
+        }catch(error){authMessage(authErrorText(error),true);}
+        finally{authFlowSetBusy(false);}
+    });
+    document.getElementById('vq-auth-resend')?.addEventListener('submit',async e=>{
+        e.preventDefault();
+        if(!supabaseClient||authFlowBusy||isTvLocked)return;
+        const email=document.getElementById('vq-resend-email').value.trim();
+        authFlowSetBusy(true);authMessage('Requesting a verification email…');
+        try {
+            const {error}=await supabaseClient.auth.resend({type:'signup',email,
+                options:{emailRedirectTo:AUTH_ORIGIN+'/?auth=confirm'}});
+            if(error)throw error;
+            authMessage('If this account is awaiting verification, a new email will arrive shortly.');
+        }catch(error){authMessage(authErrorText(error),true);}
+        finally{authFlowSetBusy(false);}
+    });
+    document.getElementById('vq-recovery-form')?.addEventListener('submit',async e=>{
+        e.preventDefault();
+        if(!supabaseClient||authFlowBusy||isTvLocked||!recoveryUserId)return;
+        const password=document.getElementById('vq-recovery-password').value;
+        const confirmation=document.getElementById('vq-recovery-confirm').value;
+        const invalid=passwordError(password,confirmation);
+        if(invalid){authMessage(invalid,true);return;}
+        authFlowSetBusy(true);authMessage('Updating password…');
+        let changed=false;
+        try{
+            // Confirm the recovery account hasn't been replaced in another tab.
+            const {data,error}=await supabaseClient.auth.getUser();
+            if(error||data?.user?.id!==recoveryUserId)throw new Error('Recovery session changed.');
+            const result=await supabaseClient.auth.updateUser({password});
+            if(result.error)throw result.error;
+            changed=true;
+            document.getElementById('vq-recovery-password').value='';
+            document.getElementById('vq-recovery-confirm').value='';
+            const out=await supabaseClient.auth.signOut({scope:'local'});
+            if(out.error)throw out.error;
+            clearRecovery();
+            window.location.replace(window.location.pathname+'?auth=reset-done');
+        }catch(error){
+            if(changed){
+                document.getElementById('vq-recovery-form').classList.add('hidden');
+                authMessage('Password updated. Please return to sign in to end this session.',false);
+            }else authMessage(authErrorText(error),true);
+        }finally{authFlowSetBusy(false);}
     });
 
     async function flushPendingUpdates() {

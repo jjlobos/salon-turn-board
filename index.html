@@ -52,6 +52,15 @@
             .salon-hub-summary { font-size:15px; padding:14px; }
             .salon-hub-actions { padding:10px; }
         }
+        .vq-auth-links { display:grid; gap:7px; margin-top:5px; }
+        .vq-auth-link { border:0; padding:10px 4px; min-height:40px; background:transparent; color:#1d4ed8; cursor:pointer; font-weight:700; text-align:center; font-size:13px; }
+        .vq-auth-link.primary { background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; }
+        .vq-auth-link:focus-visible { outline:2px solid #93c5fd; }
+        #auth-extra-screen .auth-card { max-width:420px; }
+        #auth-extra-screen .auth-card input { min-height:44px; font-size:16px; box-sizing:border-box; }
+        #auth-extra-screen .auth-card .btn-notify { min-height:44px; }
+        .vq-auth-message { background:#eff6ff;color:#1d4ed8;padding:11px;border-radius:9px;font-size:13px;line-height:1.5;overflow-wrap:anywhere; }
+        .vq-auth-message.error { background:#fff2dc;color:#92400e; }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -63,12 +72,60 @@
             <p class="auth-muted">Use your assigned Super Admin, Manager, Receptionist, or Tech account.</p>
             <form id="login-form">
                 <label for="login-email">Email</label>
-                <input id="login-email" type="email" required placeholder="you@salon.com" />
+                <input id="login-email" autocomplete="username" type="email" required placeholder="you@salon.com" />
                 <label for="login-password">Password</label>
-                <input id="login-password" type="password" required placeholder="••••••••" />
+                <input id="login-password" autocomplete="current-password" type="password" required placeholder="••••••••" />
                 <button type="submit" class="btn-notify auth-submit">Sign In</button>
             </form>
+            <div class="vq-auth-links">
+                <button class="vq-auth-link primary" type="button" id="vq-open-signup">Create technician account</button>
+                <button class="vq-auth-link" type="button" id="vq-open-forgot">Forgot password?</button>
+                <button class="vq-auth-link" type="button" id="vq-open-resend">Resend verification email</button>
+            </div>
             <div id="auth-error" class="auth-error"></div>
+        </div>
+    </section>
+
+    <!-- Public Auth forms, separate from the signed-in role hub. -->
+    <section id="auth-extra-screen" class="auth-screen hidden">
+        <div class="auth-card">
+            <h2 id="vq-auth-title">VenQueue account</h2>
+            <form id="vq-auth-signup" class="hidden">
+                <p class="auth-muted">Create a login with your own email and password. After verification, your salon manager must approve your technician request.</p>
+                <label for="vq-signup-email">Email</label>
+                <input type="email" id="vq-signup-email" required maxlength="320" autocomplete="username" />
+                <label for="vq-signup-password">Password (at least 12 characters)</label>
+                <input type="password" id="vq-signup-password" required minlength="12" maxlength="128" autocomplete="new-password" />
+                <label for="vq-signup-confirm">Confirm password</label>
+                <input type="password" id="vq-signup-confirm" required minlength="12" maxlength="128" autocomplete="new-password" />
+                <button class="btn-notify" type="submit">Create account</button>
+                <button class="vq-auth-link" id="vq-signup-resend" type="button">Resend verification email</button>
+            </form>
+            <form id="vq-auth-forgot" class="hidden">
+                <p class="auth-muted">Enter the email you use to sign into VenQueue.</p>
+                <label for="vq-forgot-email">Email</label>
+                <input type="email" id="vq-forgot-email" required maxlength="320" autocomplete="email" />
+                <button class="btn-notify" type="submit">Send reset link</button>
+            </form>
+            <form id="vq-auth-resend" class="hidden">
+                <p class="auth-muted">We'll send another verification link if your account is awaiting confirmation.</p>
+                <label for="vq-resend-email">Email</label>
+                <input type="email" id="vq-resend-email" required maxlength="320" autocomplete="email" />
+                <button class="btn-notify" type="submit">Send verification email</button>
+            </form>
+            <div id="vq-auth-recovery" class="hidden">
+                <p id="vq-recovery-explanation" class="auth-muted">Checking your reset link…</p>
+                <form id="vq-recovery-form" class="hidden">
+                    <label for="vq-recovery-password">New password (at least 12 characters)</label>
+                    <input type="password" id="vq-recovery-password" required minlength="12" maxlength="128" autocomplete="new-password" />
+                    <label for="vq-recovery-confirm">Confirm new password</label>
+                    <input type="password" id="vq-recovery-confirm" required minlength="12" maxlength="128" autocomplete="new-password" />
+                    <button class="btn-notify" type="submit">Update password</button>
+                </form>
+                <button class="vq-auth-link" id="vq-recovery-new-link" type="button">Request a new reset email</button>
+            </div>
+            <div class="vq-auth-message hidden" id="vq-auth-message" role="status" aria-live="polite"></div>
+            <button class="vq-auth-link" id="vq-auth-back" type="button">Back to sign in</button>
         </div>
     </section>
 
@@ -222,7 +279,7 @@
         </div>
     </div>
 
-    <script src="./script.js?v=7.2"></script>
+    <script src="./script.js?v=7.3"></script>
     <!-- Register the PWA worker without caching the live board or auth data. -->
     <script>
         if ('serviceWorker' in navigator && window.isSecureContext &&
