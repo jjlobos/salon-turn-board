@@ -739,6 +739,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // A real new turn creates a draft call even without services. It never sends automatically.
         if (action === 'Started Turn' && !retryBatch && activeTech(moving.id)) {
             getQueueEntry(moving.id).autoTurn = true;
+        } else if (action === 'Finished Turn') {
+            discardReturnedTech(moving.id);
         }
     }
 
@@ -780,9 +782,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!isEditor || sendInFlight || !selectedTechId) return;
                     lastTokenTap = null;
                     const movedId = selectedTechId;
+                    const previousSection = activeTech(movedId)?.section;
                     moveTechToColumn(movedId, section, i);
                     selectedTechId = null;
-                    notificationTargetId = activeTech(movedId) ? movedId : null;
+                    // Completion never targets a new call. Other moves retain
+                    // service focus but only starting a turn auto-queues a call.
+                    notificationTargetId = previousSection === 'working' && section === 'waiting'
+                        ? null : activeTech(movedId) ? movedId : null;
                     commitBoardChange();
                 };
                 el.appendChild(slot);
@@ -929,18 +935,28 @@ document.addEventListener('DOMContentLoaded', async () => {
         return matches.length === 1 && ['waiting','working'].includes(matches[0].section) ? matches[0] : null;
     }
     function serviceTarget() { return activeTech(selectedTechId || notificationTargetId); }
-    // A completed manual move can be called without an extra Turn-button tap.
-    // Only use the fallback when no other technicians are queued.
-    function quickCallTarget() {
-        if (retryBatch || notificationQueue.size || selectedTechId || !notificationTargetId) return null;
-        return activeTech(notificationTargetId);
-    }
     function removeQueueEntry(id) {
         const group = notificationQueue.get(id)?.group;
         notificationQueue.delete(id);
         // A group needs at least two existing members.
         if (group && [...notificationQueue.values()].filter(e => e.group === group).length < 2) {
             for (const e of notificationQueue.values()) if (e.group === group) e.group = null;
+        }
+    }
+    function discardReturnedTech(id) {
+        if (!canAccessLog()) return;
+        const hadPending = notificationQueue.has(id);
+        removeQueueEntry(id);
+        if (selectedTechId === id) selectedTechId = null;
+        if (notificationTargetId === id) notificationTargetId = null;
+        // An unresolved batch may already have been sent; do not retry after
+        // completion. Keep the batch available for explicit clearing only.
+        if (retryBatch?.items.some(item => item.tech_id === id)) {
+            retryBatch.blocked = true;
+            storeRetryBatch();
+            setQueueNotice('A previous send was unconfirmed and a technician has finished their turn. Check the inbox, then Clear the saved batch.', true);
+        } else if (hadPending) {
+            setQueueNotice('Removed pending call for the completed turn.');
         }
     }
     function pruneNotificationQueue() {
@@ -1001,14 +1017,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateNotificationQueueUI() {
         const notify = document.getElementById('notify-btn');
         if (!notify || !canAccessLog()) return;
-        const quick = quickCallTarget();
-        const count = retryBatch ? retryBatch.items.length : (notificationQueue.size || (quick ? 1 : 0));
+        const count = retryBatch ? retryBatch.items.length : notificationQueue.size;
         const controls = !!document.getElementById('clear-queue-btn');
         if (!controls) return;
         const locked = !isEditor || sendInFlight || !!retryBatch;
         const selected = serviceTarget();
         const entry = selected && notificationQueue.get(selected.id);
-        notify.disabled = !isEditor || sendInFlight || count === 0;
+        notify.disabled = !isEditor || sendInFlight || count === 0 || !!retryBatch?.blocked;
         notify.textContent = sendInFlight ? 'Sending…' : retryBatch ? 'Retry (' + count + ')' : count ? 'Notify (' + count + ')' : 'Notify';
         notify.classList.toggle('queue-ready', count > 0);
         const clear = document.getElementById('clear-queue-btn');
@@ -1029,8 +1044,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (banner) banner.textContent = selected ? selected.name + (entry?.codes.size ? ' • ' + [...entry.codes].join(' + ') : '') : 'Select tech to apply services';
         for (const token of document.querySelectorAll('.tech-token')) {
             token.querySelector('.queue-token-label')?.remove();
-            const pending = notificationQueue.get(token.dataset.techId) ||
-                (quick?.id === token.dataset.techId ? {codes:new Set(),kind:'turn',group:null} : null);
+            const pending = notificationQueue.get(token.dataset.techId);
             token.classList.toggle('service-focused', !selectedTechId && selected?.id === token.dataset.techId);
             token.classList.toggle('has-pending-call', !!pending);
             if (!pending) continue;
@@ -1107,18 +1121,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             const saved = JSON.parse(sessionStorage.getItem(retryStorageKey()) || 'null');
             if (saved?.id && Array.isArray(saved.items) && saved.items.length) {
                 retryBatch = saved;
-                setQueueNotice('A previous send was not confirmed. Retry the same batch or clear it after checking the inbox.', true);
+                setQueueNotice(saved.blocked ? 'A previously unconfirmed batch includes a completed turn. Check the inbox, then Clear the saved batch.' :
+                    'A previous send was not confirmed. Retry the same batch or clear it after checking the inbox.', true);
             }
         } catch (_) {}
     }
     async function sendNotificationQueue() {
         if (!isEditor || sendInFlight) return;
         pruneNotificationQueue();
-        if (!retryBatch && !notificationQueue.size) {
-            const quick = quickCallTarget();
-            if (!quick) return;
-            getQueueEntry(quick.id).explicit = true;
-        }
+        if (retryBatch?.blocked || (!retryBatch && !notificationQueue.size)) return;
         sendInFlight = true;
         setQueueNotice('');
         updateNotificationQueueUI();
@@ -1281,7 +1292,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (lastBoardUpdatedAt && row.updated_at &&
             Date.parse(row.updated_at) < Date.parse(lastBoardUpdatedAt)) return;
         isApplyingRemoteUpdate = true;
+        const priorBoard = boardState;
         boardState = normalizeBoardState(row.board_state);
+        if (canAccessLog()) {
+            for (const previous of priorBoard) {
+                if (previous.section === 'working' && boardState.some(t => t.id === previous.id && t.section === 'waiting')) {
+                    discardReturnedTech(previous.id);
+                }
+            }
+        }
         lastBoardUpdatedAt = row.updated_at || lastBoardUpdatedAt;
         renderAll();
         isApplyingRemoteUpdate = false;
