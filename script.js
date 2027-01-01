@@ -36,7 +36,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const DEFAULT_TRANSLATIONS = {
         'GM': 'Gel Mani', 'BM': 'Basic Mani', 'VM': 'Venetian Mani', 'SeaM': 'Seacret Mani',
         'BP': 'Basic Pedi', 'VP': 'Venetian Pedi', 'VolP': 'Volcano Pedi', 'SeaP': 'Seacret Pedi',
-        'FS': 'Full Set', 'Acr Fill': 'Acrylic Fill', 'Gel X': 'Gel X', 'BG': 'Builder Gel',
+        'S.O': 'Soak off', 'FS': 'Full Set', 'Acr Fill': 'Acrylic Fill', 'Gel X': 'Gel X', 'BG': 'Builder Gel',
         'BG/GelX Fill': 'Builder/GelX Fill', 'Dip': 'Dip Powder', 'HP': 'Hand Polish',
         'FP': 'Toe/Foot Polish', 'CD+File': 'Cut Down & File', 'Wax': 'Wax',
         'HPGel': 'Gel Hand Polish', 'FPGel': 'Gel Toe/Foot Polish', 'Wax over $30': 'Wax over $30',
@@ -230,48 +230,63 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function renderHomepage() {
         const badge = document.getElementById('home-role-badge');
-        if (badge) badge.innerText = `Role: ${roleName()} • ${salonName()}`;
+        if (badge) badge.innerText = currentUserRole === 'super_admin'
+            ? 'Role: Super Admin' : 'Role: ' + roleName() + ' • ' + salonName();
 
         const grid = document.getElementById('home-cards');
         if (!grid) return;
-
-        const cards = [];
+        grid.replaceChildren();
+        // Keep each salon's actions together. Nothing is exposed by the UI
+        // beyond the existing server-side role and salon permissions.
         const permittedSalons = currentUserRole === 'super_admin'
             ? Object.keys(SALON_NAMES)
-            : currentUserSalon ? [currentUserSalon] : [];
-        for (const id of permittedSalons) {
-            cards.push({
-                title: SALON_NAMES[id] || id,
-                desc: 'Open the turn board and live Turn Log.',
-                action: () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=board'; }
-            });
-            if (canManageSalon()) cards.push({
-                title: (SALON_NAMES[id] || id) + ' — Tech Accounts',
-                desc: 'Review new technician accounts and link them to the turn board.',
-                action: () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=accounts'; }
-            });
-        }
-        if (currentUserRole === 'super_admin' || currentUserSalon === 'perkins-rowe') {
-            cards.push({
-                title: 'Perkins Rowe — TV Display',
-                desc: 'Read-only display for the salon TV.',
-                action: () => { window.open('?salon=perkins-rowe&view=tv', '_blank', 'noopener'); }
-            });
-        }
+            : currentUserRole === 'manager' && currentUserSalon ? [currentUserSalon] : [];
 
-        grid.innerHTML = '';
-        cards.forEach(c => {
-            const card = document.createElement('div');
-            card.className = 'home-card';
-            card.innerHTML = `<h3>${escapeHtml(c.title)}</h3><p>${escapeHtml(c.desc)}</p>`;
-            const btn = document.createElement('button');
-            btn.className = 'btn-notify';
-            btn.type = 'button';
-            btn.innerText = 'Open';
-            btn.onclick = c.action;
-            card.appendChild(btn);
-            grid.appendChild(card);
-        });
+        for (const id of permittedSalons) {
+            const card = document.createElement('details');
+            card.className = 'salon-hub-card';
+            card.open = permittedSalons.length === 1 || id === SALON_ID;
+            const summary = document.createElement('summary');
+            summary.className = 'salon-hub-summary';
+            const title = document.createElement('span');
+            title.textContent = SALON_NAMES[id] || id;
+            const arrow = document.createElement('span');
+            arrow.className = 'salon-hub-chevron';
+            arrow.setAttribute('aria-hidden','true');
+            summary.append(title,arrow);
+            const actions = document.createElement('div');
+            actions.className = 'salon-hub-actions';
+
+            function addAction(label, hint, action) {
+                const button = document.createElement('button');
+                button.className = 'salon-hub-action';
+                button.type = 'button';
+                const main = document.createElement('span');
+                main.className = 'salon-hub-action-label';
+                main.textContent = label;
+                const sub = document.createElement('span');
+                sub.className = 'salon-hub-action-hint';
+                sub.textContent = hint;
+                button.append(main,sub);
+                if (action) button.addEventListener('click',action);
+                else button.disabled = true;
+                actions.append(button);
+            }
+
+            addAction('Open Turn Board',
+                currentUserRole === 'super_admin' ? 'Super Admin access · Live turn board and log' : 'Manager access · Live turn board and log',
+                () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=board'; });
+            addAction('Manage Technician Accounts','Review account requests and link technician circles',
+                () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=accounts'; });
+
+            // Only Perkins Rowe has an authorized public television policy.
+            // Do not turn another salon's board into a public link here.
+            addAction('View TV Screen', id === 'perkins-rowe' ? 'Read-only salon display · Opens in a new tab' : 'TV display not configured yet',
+                id === 'perkins-rowe' ? () => { window.open('?salon=' + encodeURIComponent(id) + '&view=tv','_blank','noopener'); } : null);
+
+            card.append(summary,actions);
+            grid.append(card);
+        }
     }
 
     async function initAuthAndRouting() {
@@ -1541,7 +1556,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         for (const [id, entry] of notificationQueue) {
             const tech = activeTech(id);
             if (!tech) throw new Error('A queued technician is no longer active.');
+            // A removal is preparation for a new set, so show it first in the call.
             const codes = [...entry.codes];
+            if (codes.includes('S.O')) {
+                codes.splice(codes.indexOf('S.O'),1);
+                codes.unshift('S.O');
+            }
             const services = codes.map(c => serviceTranslations[c] || c).join(' + ');
             let message = entry.kind === 'appointment'
                 ? 'Appointment request' + (services ? ': ' + services : '\nPlease see the front desk.')
