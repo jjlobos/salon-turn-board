@@ -261,16 +261,9 @@
                 <button id="close-settings-btn" class="btn-history" type="button">Close</button>
             </div>
             <div class="modal-body">
-                <h4>Add / Edit Technician</h4>
-                <div class="inline-form">
-                    <input id="new-tech-name" type="text" placeholder="Tech name (e.g. Linh)" />
-                    <select id="new-tech-color">
-                        <option value="red">Red Circle</option>
-                        <option value="yellow">Navy Circle</option>
-                    </select>
-                    <button id="add-tech-btn" class="btn-notify" type="button">Save Tech</button>
-                </div>
-                <div id="roster-list" class="roster-list"></div>
+                <h4>Technician roster</h4>
+                <button id="manage-techs-link" class="btn-notify" type="button">Manage Technicians</button>
+                <p class="auth-muted">Add, edit, link or deactivate technician accounts in their own management screen.</p>
 
                 <h4>Service Acronym Translations</h4>
                 <div class="inline-form">
@@ -283,7 +276,7 @@
         </div>
     </div>
 
-    <script src="./script.js?v=7.6"></script>
+    <script src="./script.js?v=7.7"></script>
     <!-- Register the PWA worker without caching the live board or auth data. -->
     <script>
         if ('serviceWorker' in navigator && window.isSecureContext &&

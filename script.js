@@ -270,7 +270,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const options = [
                 {title:'Open Turn Board',desc:'Open your live turn board and turn log.',
                     action:()=>{window.location.search='?salon='+encodeURIComponent(id)+'&screen=board';}},
-                {title:'Manage Technician Accounts',desc:'Review account requests and link technician circles.',
+                {title:'Manage Technicians',desc:'Edit technicians, review requests and manage account links.',
                     action:()=>{window.location.search='?salon='+encodeURIComponent(id)+'&screen=accounts';}},
                 {title:'View TV Screen',desc:id==='perkins-rowe'?'Open the read-only salon display.':'TV display not configured yet.',
                     action:id==='perkins-rowe'?()=>{window.open('?salon='+encodeURIComponent(id)+'&view=tv','_blank','noopener');}:null}
@@ -325,7 +325,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             addAction('Open Turn Board',
                 currentUserRole === 'super_admin' ? 'Super Admin access · Live turn board and log' : 'Manager access · Live turn board and log',
                 () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=board'; });
-            addAction('Manage Technician Accounts','Review account requests and link technician circles',
+            addAction('Manage Technicians','Edit technicians, review requests and manage account links',
                 () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=accounts'; });
 
             // Only Perkins Rowe has an authorized public television policy.
@@ -1042,6 +1042,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function renderManagerRequests(panel,data) {
         const content=panel.querySelector('.vq-account-content');
         content.replaceChildren();
+        content.append(accountElement('h2','Pending account requests'));
         if(!Array.isArray(data.requests)||!Array.isArray(data.available_circles)) throw new Error('Account list was incomplete.');
         if(!data.requests.length) {
             const empty=accountElement('div','No pending technician account requests.','vq-account-card vq-account-empty');
@@ -1086,9 +1087,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         accountSetBusy(panel,true);
         if(!preserveNotice)accountStatus(panel,'Loading requests…');
         try {
-            const data=await accountRpc('list',{p_salon_id:SALON_ID});
+            const [data,roster]=await Promise.all([accountRpc('list',{p_salon_id:SALON_ID}),rosterRpc('list')]);
             accountSetBusy(panel,false);
             renderManagerRequests(panel,data);
+            renderRoster(panel,roster);
             if(!preserveNotice)accountStatus(panel,'');
         } catch(error) {
             panel.querySelector('.vq-account-content').replaceChildren();
@@ -1111,13 +1113,108 @@ document.addEventListener('DOMContentLoaded', async () => {
         await loadManagerRequests(panel,true);
     }
 
+    async function rosterRpc(action,params={}) {
+        const {data,error}=await supabaseClient.rpc('manage_technician',{p_action:action,p_salon_id:SALON_ID,...params});
+        if(error)throw new Error(error.message||'Technician management unavailable.');
+        if(!data||typeof data!=='object')throw new Error('Technician management returned no result.');
+        return data;
+    }
+    async function saveRosterAction(panel,action,params,label) {
+        if(accountBusy||leavingBoard||!canManageSalon())return;
+        accountSetBusy(panel,true);accountStatus(panel,'Saving technician changes…');
+        try {
+            const data=await rosterRpc(action,params);
+            if(data.status!==action)throw new Error('Change not confirmed. Refresh and check.');
+            accountStatus(panel,label);
+        }catch(error){accountStatus(panel,error.message,true);}
+        finally{accountSetBusy(panel,false);}
+        await loadManagerRequests(panel,true);
+    }
+    function rosterEditForm(panel,tech) {
+        const card=accountElement('form',undefined,'vq-account-card');
+        const nameLabel=accountElement('label',tech?'Technician name':'New technician name');
+        const name=accountElement('input');name.type='text';name.required=true;name.maxLength=80;name.value=tech?.name||'';name.setAttribute('aria-label',nameLabel.textContent);
+        const colorLabel=accountElement('label','Circle color');
+        const skill=accountElement('select');skill.setAttribute('aria-label','Circle color');
+        for(const [v,label] of [['red','Red circle'],['yellow','Navy circle']]){
+            const option=accountElement('option',label);option.value=v;skill.append(option);
+        }
+        skill.value=tech?.skill==='yellow'?'yellow':'red';
+        const button=accountElement('button',tech?'Save changes':'Add technician','vq-account-button');button.type='submit';
+        const actions=accountElement('div',undefined,'vq-account-actions');actions.append(button);
+        card.append(nameLabel,name,colorLabel,skill,actions);
+        card.addEventListener('submit',async event=>{
+            event.preventDefault();if(!name.value.trim())return;
+            await saveRosterAction(panel,tech?'edit':'add',{p_tech_id:tech?.id||null,p_name:name.value.trim(),p_skill:skill.value},tech?'Technician updated. Account link and history are unchanged.':'Technician added to Not Working Today.');
+        });
+        return card;
+    }
+    function renderRoster(panel,data) {
+        if(!Array.isArray(data.roster)||!Array.isArray(data.archived)||!Array.isArray(data.detached))throw new Error('Roster list was incomplete.');
+        const content=panel.querySelector('.vq-account-content');
+        const section=accountElement('section');
+        section.append(accountElement('h2','Manage technicians'));
+        const add=accountElement('details',undefined,'vq-account-card');
+        add.append(accountElement('summary','Add technician'),rosterEditForm(panel,null));section.append(add);
+        for(const tech of data.roster){
+            const card=accountElement('details',undefined,'vq-account-card');
+            const sum=accountElement('summary');
+            const dot=accountElement('span');dot.style.cssText='display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:8px;background:'+(tech.skill==='yellow'?'#172554':'#ef4444');
+            const label=accountElement('span',tech.name+(tech.user_id?' — Linked':' — No account'));
+            sum.append(dot,label);card.append(sum);
+            card.append(accountElement('p',tech.user_id?'Linked account: '+(tech.email||'Email unavailable'):'No account linked. A new technician can register and submit a request.','vq-account-sub'));
+            card.append(rosterEditForm(panel,tech));
+            if(tech.user_id){
+                const unlink=accountButton('Unlink account',async()=>{
+                    if(!confirm('Unlink '+tech.name+' from '+(tech.email||'this account')+'? They will lose technician access and phone notifications. Their sign-in and service history are kept. You can relink later.'))return;
+                    await saveRosterAction(panel,'unlink',{p_tech_id:tech.id,p_user_id:tech.user_id},'Account unlinked. Technician circle retained.');
+                },true);unlink.classList.add('danger');card.append(unlink);
+            }else if(data.detached.length){
+                const list=accountElement('select');list.setAttribute('aria-label','Previously unlinked account');
+                const blank=accountElement('option','Select a previously unlinked account');blank.value='';list.append(blank);
+                for(const d of data.detached){
+                    // Keep old identities attached to the same circle unless the user explicitly confirms a different match.
+                    const opt=accountElement('option',d.former_name+' — '+d.email);opt.value=d.user_id;list.append(opt);
+                }
+                const link=accountButton('Link account',async()=>{
+                    const account=data.detached.find(d=>d.user_id===list.value);if(!account)return;
+                    if(!confirm('Link '+account.email+' to '+tech.name+'? This grants access to this salon as a technician.'))return;
+                    await saveRosterAction(panel,'relink',{p_tech_id:tech.id,p_user_id:account.user_id},'Account linked. Ask the technician to sign in and re-enable phone notifications.');
+                });link.disabled=true;list.addEventListener('change',()=>{link.disabled=!list.value;});
+                const actions=accountElement('div',undefined,'vq-account-actions');actions.append(link);
+                card.append(accountElement('label','Relink an existing account'),list,actions);
+            }
+            const danger=accountElement('div',undefined,'vq-account-actions');
+            const deactivate=accountButton('Deactivate technician',async()=>{
+                if(!confirm('Deactivate '+tech.name+'? Their circle will disappear from the turn board'+(tech.user_id?' and their account will be unlinked and phone notifications revoked':'')+'. Their account and history are not deleted. You can restore the circle later. Continue?'))return;
+                await saveRosterAction(panel,'archive',{p_tech_id:tech.id,p_user_id:tech.user_id||null},'Technician deactivated. Historical records retained.');
+            },true);deactivate.classList.add('danger');deactivate.disabled=tech.section!=='bank';
+            danger.append(deactivate);
+            if(deactivate.disabled)danger.append(accountElement('p','Move to Not Working Today before deactivating.','vq-account-sub'));
+            card.append(danger);section.append(card);
+        }
+        const inactive=accountElement('details',undefined,'vq-account-card');
+        inactive.append(accountElement('summary','Inactive technicians ('+data.archived.length+')'));
+        if(!data.archived.length)inactive.append(accountElement('p','No inactive technicians.','vq-account-sub'));
+        for(const tech of data.archived){
+            const row=accountElement('div',undefined,'vq-account-actions');row.append(accountElement('span',tech.name),
+                accountButton('Restore',async()=>{
+                    if(!confirm('Restore '+tech.name+' to Not Working Today? Account access remains unlinked until you link it again.'))return;
+                    await saveRosterAction(panel,'restore',{p_tech_id:tech.id},'Technician restored. Link their account separately if needed.');
+                },true));
+            inactive.append(row);
+        }
+        section.append(inactive);
+        content.prepend(section);
+    }
+
     async function startAccountManager() {
         if(!canManageSalon())return;
-        const panel=accountPanel('accounts-screen','Technician Accounts',salonName(),()=>{
+        const panel=accountPanel('accounts-screen','Manage Technicians',salonName(),()=>{
             if(!accountBusy) window.location.search='?salon='+encodeURIComponent(SALON_ID)+'&screen=home';
         });
         if(!panel.querySelector('#vq-account-refresh')) {
-            const refresh=accountButton('Refresh requests',()=>void loadManagerRequests(panel),true);
+            const refresh=accountButton('Refresh technicians and requests',()=>void loadManagerRequests(panel),true);
             refresh.id='vq-account-refresh';
             panel.querySelector('.vq-account-heading').after(refresh);
         }
@@ -1176,26 +1273,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Manager Settings Modal
     function renderSettingsLists() {
-        const rosterEl = document.getElementById('roster-list');
-        if (rosterEl) {
-            rosterEl.innerHTML = boardState.map(t => `
-                <span class="chip-row">
-                    ${escapeHtml(t.name)} (${t.skill === 'yellow' ? 'Navy' : 'Red'})
-                    <button class="chip-remove" data-remove-tech="${escapeHtml(t.id)}" type="button">x</button>
-                </span>
-            `).join('');
-            rosterEl.querySelectorAll('[data-remove-tech]').forEach(btn => {
-                btn.onclick = () => {
-                    if (!isEditor || sendInFlight || !canManageSalon()) return;
-                    const id = btn.dataset.removeTech;
-                    pushUndoSnapshot();
-                    boardState = boardState.filter(t => t.id !== id);
-                    renderSettingsLists();
-                    commitBoardChange();
-                };
-            });
-        }
-
         const transEl = document.getElementById('translation-list');
         if (transEl) {
             transEl.innerHTML = Object.entries(serviceTranslations).map(([code, label]) => `
@@ -1213,28 +1290,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('settings-modal')?.classList.add('hidden');
     });
 
-    document.getElementById('add-tech-btn')?.addEventListener('click', () => {
-        if (!isEditor || sendInFlight || !canManageSalon()) return;
-        const nameInput = document.getElementById('new-tech-name');
-        const colorSelect = document.getElementById('new-tech-color');
-        const name = nameInput.value.trim();
-        if (!name) return;
-        const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        if (!id) return;
-        pushUndoSnapshot();
-        const existing = boardState.find(t => t.id === id);
-        if (existing) {
-            existing.name = name;
-            existing.skill = colorSelect.value;
-        } else {
-            boardState.push({
-                id, name, skill: colorSelect.value,
-                section: 'bank', slot: null, aptMarks: 0, bankOrder: boardState.length
-            });
-        }
-        nameInput.value = '';
-        renderSettingsLists();
-        commitBoardChange();
+    document.getElementById('manage-techs-link')?.addEventListener('click',async()=>{
+        if(!canManageSalon()||sendInFlight)return;
+        if(notificationQueue.size||retryBatch){alert('Send or clear pending notification drafts before opening Manage Technicians.');return;}
+        if(!await flushPendingUpdates()){alert('Board changes are not saved. Try again after the connection recovers.');return;}
+        window.location.search='?salon='+encodeURIComponent(SALON_ID)+'&screen=accounts';
     });
 
     document.getElementById('save-svc-btn')?.addEventListener('click', async () => {
@@ -2105,6 +2165,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         isApplyingRemoteUpdate = true;
         const priorBoard = boardState;
         boardState = normalizeBoardState(row.board_state);
+        const rosterKey=list=>JSON.stringify(list.map(t=>[t.id,t.name,t.skill]).sort((a,b)=>a[0].localeCompare(b[0])));
+        if(rosterKey(priorBoard)!==rosterKey(boardState)){
+            undoStack=[];redoStack=[];selectedTechId=null;notificationTargetId=null;updateUndoRedoButtons();
+        }
         if (canAccessLog()) {
             for (const previous of priorBoard) {
                 if (previous.section === 'working' && boardState.some(t => t.id === previous.id && t.section === 'waiting')) {
@@ -2242,10 +2306,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         checked.textContent = 'Last checked ' + techLastChecked.toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', second:'2-digit' });
     }
 
+    async function verifyTechLink() {
+        if(currentUserRole!=='tech')return true;
+        const {data,error}=await supabaseClient.from('user_roles').select('role,salon_id,tech_id').eq('user_id',currentUserId).maybeSingle();
+        if(error)throw new Error('Could not verify technician permissions.');
+        if(data?.role==='tech'&&data.salon_id===SALON_ID&&data.tech_id===currentTechId)return true;
+        leavingBoard=true;
+        showScreen('auth');
+        window.location.replace(window.location.pathname+'?signedin=1');
+        return false;
+    }
     async function refreshTechDashboard() {
         if (techRefreshInProgress || leavingBoard || currentUserRole !== 'tech') return;
         techRefreshInProgress = true;
         try {
+            if(!await verifyTechLink())return;
             const {data,error} = await supabaseClient.from('turn_boards')
                 .select('board_state, updated_at, board_day').eq('salon_id', SALON_ID).maybeSingle();
             if (error || !Array.isArray(data?.board_state)) throw new Error(error?.message || 'Board unavailable');
@@ -2505,6 +2580,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (isTvLocked || currentUserRole === 'tech') {
             setInterval(async () => {
                 try {
+                    if(!await verifyTechLink())return;
                     const { data, error } = await supabaseClient.from('turn_boards')
                         .select('board_state, updated_at, board_day').eq('salon_id', SALON_ID).maybeSingle();
                     if (error || !data) throw new Error(error?.message || 'Board not available');
