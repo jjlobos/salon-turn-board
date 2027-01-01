@@ -449,7 +449,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     const helpText = document.querySelector('.auth-muted');
-    if (helpText) helpText.innerText = 'Use your assigned Super Admin, Manager, Front Desk, or Tech account.';
+    if (helpText) helpText.innerText = 'Sign into your account.';
 
     document.getElementById('login-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -493,10 +493,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         recoveryUserId=null;recoveryEventUserId=null;initialRecoveryToken=null;
         try{sessionStorage.removeItem(RECOVERY_MARKER);}catch(_){}
     }
-    function authMessage(text,bad=false) {
+    function authMessage(text,bad=false,successTitle='') {
         const el=document.getElementById('vq-auth-message');
-        el.textContent=text;
+        const title=document.getElementById('vq-auth-message-title');
+        const body=document.getElementById('vq-auth-message-body');
+        const success=!!successTitle && !bad && !!text;
+        title.textContent=success ? successTitle : '';
+        title.classList.toggle('hidden',!success);
+        body.textContent=text;
         el.classList.toggle('error',bad);
+        el.classList.toggle('success',success);
         el.classList.toggle('hidden',!text);
     }
     function authFlowSetBusy(busy) {
@@ -520,7 +526,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     function loginEmail() {return document.getElementById('login-email').value.trim();}
     function passwordError(password,confirmation) {
-        if(password.length<12)return 'Use at least 12 characters for your password.';
+        if(password.length<8)return 'Use at least 8 characters for your password.';
         if(password.length>128)return 'Use no more than 128 characters.';
         if(password!==confirmation)return 'Your passwords do not match.';
         return '';
@@ -620,7 +626,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             document.getElementById('login-email').value=email;
             document.getElementById('vq-signup-password').value='';
             document.getElementById('vq-signup-confirm').value='';
-            authMessage('If this email can be registered, a verification link will arrive shortly. Open it, then submit your salon request. Check spam if needed.');
+            authMessage('If this email can be registered, a verification link will arrive shortly. Open it, then submit your salon request. Check spam if needed.',false,'Verification email requested!');
         }catch(error){authMessage(authErrorText(error),true);}
         finally{authFlowSetBusy(false);}
     });
@@ -632,7 +638,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const {error}=await supabaseClient.auth.resetPasswordForEmail(email,{redirectTo:AUTH_ORIGIN+'/?auth=recovery'});
             if(error)throw error;
-            authMessage('If an account exists for this address, a password reset link will arrive shortly. Check spam if needed.');
+            authMessage('If an account exists for this address, a password reset link will arrive shortly. Check spam if needed.',false,'Password reset requested!');
         }catch(error){authMessage(authErrorText(error),true);}
         finally{authFlowSetBusy(false);}
     });
@@ -645,7 +651,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const {error}=await supabaseClient.auth.resend({type:'signup',email,
                 options:{emailRedirectTo:AUTH_ORIGIN+'/?auth=confirm'}});
             if(error)throw error;
-            authMessage('If this account is awaiting verification, a new email will arrive shortly.');
+            authMessage('If this account is awaiting verification, a new email will arrive shortly.',false,'Verification email requested!');
         }catch(error){authMessage(authErrorText(error),true);}
         finally{authFlowSetBusy(false);}
     });
