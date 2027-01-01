@@ -236,11 +236,36 @@ document.addEventListener('DOMContentLoaded', async () => {
         const grid = document.getElementById('home-cards');
         if (!grid) return;
         grid.replaceChildren();
+        grid.classList.toggle('salon-hub-super',currentUserRole === 'super_admin');
+        grid.classList.toggle('salon-hub-manager',currentUserRole === 'manager');
+
+        // One location only: show managers their three direct shortcuts.
+        // Super Admin retains its existing expandable locations.
+        if (currentUserRole === 'manager' && currentUserSalon) {
+            const id = currentUserSalon;
+            const options = [
+                {title:'Open Turn Board',desc:'Open your live turn board and turn log.',
+                    action:()=>{window.location.search='?salon='+encodeURIComponent(id)+'&screen=board';}},
+                {title:'Manage Technician Accounts',desc:'Review account requests and link technician circles.',
+                    action:()=>{window.location.search='?salon='+encodeURIComponent(id)+'&screen=accounts';}},
+                {title:'View TV Screen',desc:id==='perkins-rowe'?'Open the read-only salon display.':'TV display not configured yet.',
+                    action:id==='perkins-rowe'?()=>{window.open('?salon='+encodeURIComponent(id)+'&view=tv','_blank','noopener');}:null}
+            ];
+            for (const option of options) {
+                const card=document.createElement('article');card.className='home-card manager-hub-card';
+                const title=document.createElement('h3');title.textContent=option.title;
+                const desc=document.createElement('p');desc.textContent=option.desc;
+                const button=document.createElement('button');button.type='button';button.className='btn-notify';
+                button.textContent=option.action?'Open':'Not configured';
+                if(option.action)button.addEventListener('click',option.action);
+                else button.disabled=true;
+                card.append(title,desc,button);grid.append(card);
+            }
+            return;
+        }
         // Keep each salon's actions together. Nothing is exposed by the UI
         // beyond the existing server-side role and salon permissions.
-        const permittedSalons = currentUserRole === 'super_admin'
-            ? Object.keys(SALON_NAMES)
-            : currentUserRole === 'manager' && currentUserSalon ? [currentUserSalon] : [];
+        const permittedSalons = currentUserRole === 'super_admin' ? Object.keys(SALON_NAMES) : [];
 
         for (const id of permittedSalons) {
             const card = document.createElement('details');

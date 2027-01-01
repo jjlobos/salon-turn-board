@@ -11,10 +11,17 @@
     <link rel="stylesheet" href="./style.css" />
     <style>
         /* Group the staff hub by salon; leave board/TV sizing unchanged. */
-        #home-cards.home-grid {
+        #home-cards.home-grid.salon-hub-super {
             display:grid; grid-template-columns:minmax(0,1fr);
             max-width:850px; margin:16px auto; gap:12px; align-items:start;
         }
+        #home-cards.home-grid.salon-hub-manager {
+            display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));
+            max-width:none; margin:12px 0; gap:12px; align-items:stretch;
+        }
+        .manager-hub-card { min-height:150px; }
+        .manager-hub-card .btn-notify { margin-top:auto; min-height:44px; }
+        .manager-hub-card .btn-notify:disabled { color:#64748b; background:#e2e8f0; border-color:#cbd5e1; cursor:default; }
         .salon-hub-card {
             border:1.5px solid #0f172a; border-radius:12px; background:#f8fafc;
             overflow:hidden; min-width:0;
@@ -41,7 +48,7 @@
         .salon-hub-action-hint { font-size:12px; color:#475569; line-height:1.35; }
         .salon-hub-action:disabled { color:#64748b; background:#f1f5f9; border-color:#e2e8f0; cursor:default; }
         @media (max-width:600px) {
-            #home-cards.home-grid { margin:12px 0; }
+            #home-cards.home-grid.salon-hub-super { margin:12px 0; }
             .salon-hub-summary { font-size:15px; padding:14px; }
             .salon-hub-actions { padding:10px; }
         }
@@ -215,7 +222,7 @@
         </div>
     </div>
 
-    <script src="./script.js?v=7.1"></script>
+    <script src="./script.js?v=7.2"></script>
     <!-- Register the PWA worker without caching the live board or auth data. -->
     <script>
         if ('serviceWorker' in navigator && window.isSecureContext &&
