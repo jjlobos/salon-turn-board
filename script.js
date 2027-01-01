@@ -171,6 +171,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('home-screen')?.classList.toggle('hidden', name !== 'home');
         document.getElementById('app-shell')?.classList.toggle('hidden', name !== 'board');
         document.getElementById('tech-screen')?.classList.toggle('hidden', name !== 'tech');
+        document.getElementById('request-screen')?.classList.toggle('hidden', name !== 'request');
+        document.getElementById('accounts-screen')?.classList.toggle('hidden', name !== 'accounts');
     }
 
     async function loadSalonConfig() {
@@ -243,6 +245,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 desc: 'Open the turn board and live Turn Log.',
                 action: () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=board'; }
             });
+            if (canManageSalon()) cards.push({
+                title: (SALON_NAMES[id] || id) + ' — Tech Accounts',
+                desc: 'Review new technician accounts and link them to the turn board.',
+                action: () => { window.location.search = '?salon=' + encodeURIComponent(id) + '&screen=accounts'; }
+            });
         }
         if (currentUserRole === 'super_admin' || currentUserSalon === 'perkins-rowe') {
             cards.push({
@@ -299,11 +306,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             .eq('user_id', session.user.id)
             .maybeSingle();
 
-        if (roleError || !roleRow || !['super_admin', 'manager', 'receptionist', 'tech'].includes(roleRow.role)) {
-            showAuthError('No authorized role found for this account. Contact your administrator.');
+        if (roleError) {
+            showAuthError('Could not load your account permissions. Please refresh or contact your administrator.');
             return null;
         }
         currentUserId = session.user.id;
+        if (!roleRow) {
+            // A signed-in applicant without an assigned role sees only the request screen.
+            currentUserRole = null;
+            return 'request';
+        }
+        if (!['super_admin', 'manager', 'receptionist', 'tech'].includes(roleRow.role)) {
+            showAuthError('No authorized role found for this account. Contact your administrator.');
+            return null;
+        }
         currentUserRole = roleRow.role;
         currentUserSalon = roleRow.salon_id;
         currentTechId = roleRow.tech_id;
@@ -333,7 +349,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (currentUserSalon !== SALON_ID) {
                 // Front Desk always opens VIEW board for its assigned salon.
                 const screen = initialScreen === 'board' ? 'board' :
-                    currentUserRole === 'manager' ? 'home' : currentUserRole === 'tech' ? 'tech' : 'board';
+                    currentUserRole === 'manager' ? (initialScreen === 'accounts' ? 'accounts' : 'home') : currentUserRole === 'tech' ? 'tech' : 'board';
                 window.location.replace('?salon=' + encodeURIComponent(currentUserSalon) + '&screen=' + screen);
                 return null;
             }
@@ -342,7 +358,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         applyRolePermissions();
         renderHomepage();
         if (currentUserRole === 'super_admin' || currentUserRole === 'manager') {
-            return initialScreen === 'board' ? 'board' : 'home';
+            return initialScreen === 'board' ? 'board' : initialScreen === 'accounts' ? 'accounts' : 'home';
         }
         if (currentUserRole === 'tech') return initialScreen === 'board' ? 'board' : 'tech';
         return 'board';
@@ -545,9 +561,275 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (_) { return 'Phone delivery could not be confirmed. The in-app inbox was sent.'; }
     }
 
+    // Protected request/approval UI. Self-signup is intentionally not exposed
+    // until the development email sender and verification have been configured.
+    let accountBusy = false;
+
+    function accountElement(tag, text, className) {
+        const el = document.createElement(tag);
+        if (text !== undefined) el.textContent = text;
+        if (className) el.className = className;
+        return el;
+    }
+
+    function accountButton(label, action, secondary = false) {
+        const button = accountElement('button',label,secondary?'vq-account-button secondary':'vq-account-button');
+        button.type = 'button';
+        button.addEventListener('click',action);
+        return button;
+    }
+
+    function accountStatus(panel, text, bad = false) {
+        const status = panel.querySelector('.vq-account-status');
+        status.textContent = text;
+        status.classList.toggle('error',bad);
+        status.classList.toggle('hidden',!text);
+    }
+
+    function accountSetBusy(panel, busy) {
+        accountBusy = busy;
+        panel.setAttribute('aria-busy',String(busy));
+        for (const el of panel.querySelectorAll('button,input,select')) {
+            if (busy) {
+                el.dataset.vqWasDisabled = String(el.disabled);
+                el.disabled = true;
+            } else if (el.dataset.vqWasDisabled !== undefined) {
+                el.disabled = el.dataset.vqWasDisabled === 'true';
+                delete el.dataset.vqWasDisabled;
+            }
+        }
+    }
+
+    async function accountRpc(action, params = {}) {
+        const {data,error} = await supabaseClient.rpc('tech_account_request',{
+            p_action:action,...params
+        });
+        if (error) throw new Error(error.message || 'Account service unavailable.');
+        if (!data || typeof data !== 'object') throw new Error('Account service returned no result.');
+        return data;
+    }
+
+    function accountPanel(id, title, subtitle, backAction) {
+        const old = document.getElementById(id);
+        if (old) return old;
+        if (!document.getElementById('vq-account-styles')) {
+            const style = document.createElement('style');
+            style.id = 'vq-account-styles';
+            style.textContent = `
+                .vq-account-screen { width:100%; max-width:760px; margin:20px auto 40px; color:#0f172a; }
+                .vq-account-heading { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:18px; }
+                .vq-account-heading h1 { font-size:26px; margin:0; line-height:1.2; }
+                .vq-account-sub { color:#475569; font-size:13px; margin:5px 0 0; line-height:1.5; overflow-wrap:anywhere; }
+                .vq-account-card { margin:12px 0; border:1px solid #dbe2ea; border-radius:16px; background:white; padding:18px; box-shadow:0 2px 8px #0f172a09; }
+                .vq-account-card h2 { font-size:18px; margin:0 0 8px; overflow-wrap:anywhere; }
+                .vq-account-card label { display:block; font-size:13px; font-weight:700; margin:12px 0 5px; }
+                .vq-account-card input,.vq-account-card select { width:100%; min-height:44px; border:1px solid #94a3b8; background:white; border-radius:9px; padding:9px 10px; font-size:16px; color:#0f172a; box-sizing:border-box; }
+                .vq-account-button { min-height:44px; padding:10px 15px; border:1px solid #2563eb; border-radius:10px; font-size:14px; font-weight:700; color:white; background:#2563eb; cursor:pointer; }
+                .vq-account-button.secondary { border-color:#cbd5e1; color:#0f172a; background:white; }
+                .vq-account-button.danger { border-color:#fecaca; color:#b91c1c; background:white; }
+                .vq-account-button:disabled { opacity:.5; cursor:default; }
+                .vq-account-button:focus-visible,.vq-account-card input:focus-visible,.vq-account-card select:focus-visible { outline:3px solid #bfdbfe; outline-offset:2px; }
+                .vq-account-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+                .vq-account-status { padding:12px; margin:12px 0; background:#eff6ff; color:#1d4ed8; border-radius:10px; font-size:14px; overflow-wrap:anywhere; }
+                .vq-account-status.error { background:#fff2dc; color:#92400e; }
+                .vq-account-badge { display:inline-block; border-radius:12px; background:#fef3c7; color:#92400e; padding:4px 10px; font-size:12px; font-weight:700; margin:0 0 12px; }
+                .vq-account-empty { color:#475569; text-align:center; padding:22px 10px; }
+                @media(max-width:600px) { .vq-account-screen { margin:10px auto 25px; } .vq-account-heading h1 { font-size:23px; } .vq-account-card { padding:15px; } }
+            `;
+            document.head.append(style);
+        }
+        const panel = accountElement('section',undefined,'vq-account-screen hidden');
+        panel.id = id;
+        const heading = accountElement('header',undefined,'vq-account-heading');
+        const titles = accountElement('div');
+        titles.append(accountElement('h1',title),accountElement('p',subtitle,'vq-account-sub'));
+        heading.append(titles,accountButton(id==='request-screen'?'Sign out':'Home',backAction,true));
+        const status = accountElement('div','', 'vq-account-status hidden');
+        status.setAttribute('role','status');
+        const content = accountElement('div',undefined,'vq-account-content');
+        panel.append(heading,status,content);
+        document.body.append(panel);
+        return panel;
+    }
+
+    function buildApplicantForm(panel, previous = {}) {
+        const content = panel.querySelector('.vq-account-content');
+        content.replaceChildren();
+        const card = accountElement('form',undefined,'vq-account-card');
+        card.append(accountElement('h2','Request technician access'),
+            accountElement('p','Select your salon and enter the name your manager knows you by. Your account will only be linked after approval.','vq-account-sub'));
+        const nameLabel = accountElement('label','Your name');
+        nameLabel.htmlFor = 'vq-request-name';
+        const input = accountElement('input');
+        input.id='vq-request-name';input.type='text';input.required=true;input.maxLength=80;input.autocomplete='name';
+        input.value=previous.name || '';
+        const salonLabel = accountElement('label','Salon');
+        salonLabel.htmlFor='vq-request-salon';
+        const select = accountElement('select');select.id='vq-request-salon';select.required=true;
+        const placeholder=accountElement('option','Choose your salon');placeholder.value='';select.append(placeholder);
+        for (const [id,name] of Object.entries(SALON_NAMES)) {
+            const option=accountElement('option',name);option.value=id;select.append(option);
+        }
+        select.value=previous.salon_id || '';
+        const actions=accountElement('div',undefined,'vq-account-actions');
+        const submit=accountElement('button',previous.status==='pending'?'Update request':'Send request','vq-account-button');
+        submit.type='submit';
+        actions.append(submit);
+        if(previous.status==='pending') actions.append(accountButton('Cancel',()=>renderApplicantStatus(panel,previous),true));
+        card.append(nameLabel,input,salonLabel,select,actions);
+        card.addEventListener('submit',async(event)=>{
+            event.preventDefault();
+            if(accountBusy || leavingBoard) return;
+            const name=input.value.trim(), salon=select.value;
+            if(!name || name.length>80 || !Object.hasOwn(SALON_NAMES,salon)) {
+                accountStatus(panel,'Enter your name and choose your salon.',true);return;
+            }
+            accountSetBusy(panel,true);accountStatus(panel,'Submitting your request…');
+            try {
+                const result=await accountRpc('submit',{p_salon_id:salon,p_name:name});
+                if(result.status!=='pending') throw new Error('Request not confirmed. Please check again.');
+                accountSetBusy(panel,false);
+                accountStatus(panel,'Your request has been submitted.');
+                renderApplicantStatus(panel,result);
+            } catch(error) {accountStatus(panel,error.message,true);}
+            finally {if(accountBusy) accountSetBusy(panel,false);}
+        });
+        content.append(card);
+    }
+
+    function renderApplicantStatus(panel, data) {
+        if(data.status==='none') {buildApplicantForm(panel);return;}
+        const content=panel.querySelector('.vq-account-content');
+        content.replaceChildren();
+        const card=accountElement('article',undefined,'vq-account-card');
+        const name=data.name || 'Technician';
+        if(data.status==='pending') {
+            card.append(accountElement('span','Awaiting approval','vq-account-badge'),
+                accountElement('h2',name),
+                accountElement('p',SALON_NAMES[data.salon_id]||data.salon_id,'vq-account-sub'),
+                accountElement('p','Your manager must match this account to your circle on the board. You cannot use the technician dashboard until approved.','vq-account-sub'));
+            const actions=accountElement('div',undefined,'vq-account-actions');
+            actions.append(accountButton('Check approval',()=>window.location.replace('?signedin=1')),
+                accountButton('Edit request',()=>{accountStatus(panel,'');buildApplicantForm(panel,data);},true));
+            card.append(actions);
+        } else if(data.status==='rejected') {
+            card.append(accountElement('h2','Request not approved'),
+                accountElement('p','Contact your salon manager for help. No technician access has been granted.','vq-account-sub'));
+        } else if(data.status==='approved') {
+            card.append(accountElement('h2','Account previously approved'),
+                accountElement('p','If your technician dashboard does not open, please contact your manager.','vq-account-sub'),
+                accountButton('Check account',()=>window.location.replace('?signedin=1')));
+        } else {
+            card.append(accountElement('h2','Account unavailable'),accountElement('p','Contact your manager.','vq-account-sub'));
+        }
+        content.append(card);
+    }
+
+    async function startApplicantScreen() {
+        const panel=accountPanel('request-screen','VenQueue','Technician account registration',signOut);
+        showScreen('request');
+        accountSetBusy(panel,true);accountStatus(panel,'Checking your account…');
+        try {
+            const data=await accountRpc('my_request');
+            accountStatus(panel,'');
+            accountSetBusy(panel,false);
+            renderApplicantStatus(panel,data);
+        } catch(error) {
+            accountStatus(panel,error.message,true);
+            const content=panel.querySelector('.vq-account-content');
+            content.replaceChildren(accountButton('Try again',()=>void startApplicantScreen(),true));
+        } finally {if(accountBusy) accountSetBusy(panel,false);}
+    }
+
+    function renderManagerRequests(panel,data) {
+        const content=panel.querySelector('.vq-account-content');
+        content.replaceChildren();
+        if(!Array.isArray(data.requests)||!Array.isArray(data.available_circles)) throw new Error('Account list was incomplete.');
+        if(!data.requests.length) {
+            const empty=accountElement('div','No pending technician account requests.','vq-account-card vq-account-empty');
+            content.append(empty);return;
+        }
+        for(const request of data.requests) {
+            const card=accountElement('article',undefined,'vq-account-card');
+            card.append(accountElement('span','Pending','vq-account-badge'),accountElement('h2',request.name),
+                accountElement('p',request.email,'vq-account-sub'),
+                accountElement('p','Requested '+new Date(request.requested_at).toLocaleString('en-US',{timeZone:'America/Chicago'}),'vq-account-sub'));
+            const label=accountElement('label','Link to technician circle');
+            const select=accountElement('select');
+            select.id='vq-circle-'+request.id;label.htmlFor=select.id;
+            const first=accountElement('option',data.available_circles.length?'Select an unlinked circle':'No unlinked circles available');
+            first.value='';select.append(first);
+            for(const circle of data.available_circles) {
+                const option=accountElement('option',circle.name+' ('+circle.id+')');option.value=circle.id;select.append(option);
+            }
+            const approve=accountButton('Approve',async()=>{
+                if(accountBusy||!select.value||!canManageSalon())return;
+                const circle=data.available_circles.find(c=>c.id===select.value);
+                if(!circle)return;
+                if(!confirm('Approve '+request.name+' ('+request.email+') as '+circle.name+'?'))return;
+                await reviewAccountRequest(panel,request,'approve',circle.id);
+            });
+            approve.disabled=true;
+            select.addEventListener('change',()=>{approve.disabled=!select.value;});
+            const reject=accountButton('Reject',async()=>{
+                if(accountBusy||!canManageSalon())return;
+                if(!confirm('Reject the account request for '+request.name+'? This will not grant any salon access.'))return;
+                await reviewAccountRequest(panel,request,'reject',null);
+            },true);
+            reject.classList.add('danger');
+            const actions=accountElement('div',undefined,'vq-account-actions');actions.append(approve,reject);
+            card.append(label,select,actions);
+            content.append(card);
+        }
+    }
+
+    async function loadManagerRequests(panel, preserveNotice=false) {
+        if(accountBusy||!canManageSalon()||leavingBoard)return;
+        accountSetBusy(panel,true);
+        if(!preserveNotice)accountStatus(panel,'Loading requests…');
+        try {
+            const data=await accountRpc('list',{p_salon_id:SALON_ID});
+            accountSetBusy(panel,false);
+            renderManagerRequests(panel,data);
+            if(!preserveNotice)accountStatus(panel,'');
+        } catch(error) {
+            panel.querySelector('.vq-account-content').replaceChildren();
+            accountStatus(panel,error.message,true);
+        } finally {if(accountBusy)accountSetBusy(panel,false);}
+    }
+
+    async function reviewAccountRequest(panel,request,action,circleId) {
+        if(accountBusy||!canManageSalon()||leavingBoard)return;
+        accountSetBusy(panel,true);accountStatus(panel,'Saving review…');
+        try {
+            const result=await accountRpc(action,{p_salon_id:SALON_ID,p_request_id:request.id,p_tech_id:circleId});
+            if(result.status!==(action==='approve'?'approved':'rejected'))throw new Error('Review not confirmed. Refresh requests.');
+            accountStatus(panel,action==='approve'
+                ? 'Approved '+request.name+' and linked to '+result.tech_name+'.'
+                : 'Rejected request for '+request.name+'.');
+        } catch(error) {accountStatus(panel,error.message,true);}
+        finally {accountSetBusy(panel,false);}
+        // Always reload because another manager may have reviewed the request.
+        await loadManagerRequests(panel,true);
+    }
+
+    async function startAccountManager() {
+        if(!canManageSalon())return;
+        const panel=accountPanel('accounts-screen','Technician Accounts',salonName(),()=>{
+            if(!accountBusy) window.location.search='?salon='+encodeURIComponent(SALON_ID)+'&screen=home';
+        });
+        if(!panel.querySelector('#vq-account-refresh')) {
+            const refresh=accountButton('Refresh requests',()=>void loadManagerRequests(panel),true);
+            refresh.id='vq-account-refresh';
+            panel.querySelector('.vq-account-heading').after(refresh);
+        }
+        showScreen('accounts');
+        await loadManagerRequests(panel);
+    }
+
     async function signOut() {
         if (!supabaseClient || isTvLocked || leavingBoard) return;
-        if (sendInFlight || pushBusy) { alert('Please wait for the current notification action to finish.'); return; }
+        if (sendInFlight || pushBusy || accountBusy) { alert('Please wait for the current action to finish.'); return; }
         if ((notificationQueue.size || retryBatch) && !confirm('Sign out with pending notifications? Unsent selections will be discarded.')) return;
         leavingBoard = true;
         const priorEditor = isEditor;
@@ -1803,6 +2085,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const screen = await initAuthAndRouting();
         if (screen === 'board') await startBoardSync();
         if (screen === 'tech') await startTechSync();
+        if (screen === 'request') await startApplicantScreen();
+        if (screen === 'accounts') await startAccountManager();
         if (screen) showScreen(screen);
     } catch (error) {
         console.error(error);
