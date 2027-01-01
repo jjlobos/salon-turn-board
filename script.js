@@ -1308,7 +1308,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 storeRetryBatch();
             }
             const batch = retryBatch;
-            const {data,error} = await supabaseClient.rpc('send_tech_notifications', {
+            const {data,error} = await supabaseClient.rpc('send_tech_notifications_v2', {
                 p_salon_id:SALON_ID, p_batch_id:batch.id, p_items:batch.items
             });
             if (error) {
@@ -1320,18 +1320,39 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 throw new Error(error.message || 'Send could not be confirmed.');
             }
-            if (Number(data?.sent) !== batch.items.length) throw new Error('Send confirmation was incomplete.');
+            // Validate the entire response before acknowledging the batch.
+            const expectedIds = new Set(batch.items.map(item=>item.tech_id));
+            if (!Array.isArray(data?.sent_tech_ids) || !Array.isArray(data?.skipped_tech_ids) ||
+                data.batch_id !== batch.id || data.sent !== data.sent_tech_ids.length) {
+                throw new Error('Send confirmation was incomplete.');
+            }
+            const allIds = [...data.sent_tech_ids,...data.skipped_tech_ids];
+            if (allIds.length !== expectedIds.size || new Set(allIds).size !== expectedIds.size ||
+                !allIds.every(id=>expectedIds.has(id))) throw new Error('Send confirmation was incomplete.');
+            const sentIds = new Set(data.sent_tech_ids);
+            const skipped = data.skipped_tech_ids.map(id=>boardState.find(t=>t.id===id)?.name || id);
+            const sentItems = batch.items.filter(item=>sentIds.has(item.tech_id));
             retryBatch = null; storeRetryBatch();
             notificationQueue.clear();
             notificationTargetId = null;
-            for (const item of batch.items) {
+            for (const item of sentItems) {
                 recordLogEvent({action:'Notification Sent', techId:item.tech_id, techName:boardState.find(t=>t.id===item.tech_id)?.name || item.tech_id,
                     from:item.service_codes.join(' + ') || 'Call', to:item.message});
             }
-            const inboxNotice = 'Sent ' + batch.items.length + (batch.items.length === 1 ? ' notification.' : ' notifications.');
-            setQueueNotice(inboxNotice + ' Sending phone alerts…');
+            const sentNames = sentItems.map(item=>boardState.find(t=>t.id===item.tech_id)?.name || item.tech_id);
+            const inboxNotice = sentItems.length
+                ? 'Sent ' + sentItems.length + (sentItems.length === 1 ? ' notification' : ' notifications') + (skipped.length ? ' to ' + sentNames.join(', ') : '') + '.'
+                : 'No notifications sent.';
+            const warning = skipped.length ? ' No linked account: ' + skipped.join(', ') + '. Please call manually.' : '';
+            const notice = inboxNotice + warning;
+            if (!sentItems.length) {
+                setQueueNotice(notice,true);
+                return;
+            }
+            setQueueNotice(notice + ' Sending phone alerts…',skipped.length>0);
+            // The backend dispatches only the actual inbox rows that were inserted.
             const phoneNotice = await dispatchPhonePush(batch);
-            setQueueNotice(inboxNotice + ' ' + phoneNotice);
+            setQueueNotice(notice + ' ' + phoneNotice,skipped.length>0);
         } catch (error) {
             setQueueNotice(retryBatch ? 'Send not confirmed. Retry the same batch to avoid duplicates. ' + (error.message || '') : (error.message || 'Could not prepare the notifications.'), true);
         } finally {
