@@ -46,6 +46,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     let serviceTranslations = { ...DEFAULT_TRANSLATIONS };
     let currentUserRole = isTvLocked ? 'tv' : null;
     let currentUserSalon = null;
+    let currentUserId = null;
+    let inboxRefreshing = false;
+    let inboxSignature = null;
     let currentTechId = null;
     let currentTechName = '';
     let techRefreshInProgress = false;
@@ -66,7 +69,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     let undoStack = [];
     let redoStack = [];
     let selectedTechId = null;
-    let selectedServices = new Set();
+    // Front-desk drafts are private to this browser tab, never board_state.
+    const notificationQueue = new Map();
+    let sendInFlight = false;
+    let retryBatch = null;
+    let queueNotice = '';
+    let queueNoticeIsError = false;
     let selectedLogDate = formatDateKey();
     let currentLogTab = 'totals';
     let isApplyingRemoteUpdate = false;
@@ -212,6 +220,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             nav.after(back);
         }
         updateUndoRedoButtons();
+        updateNotificationQueueUI();
     }
 
     function renderHomepage() {
@@ -291,6 +300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             showAuthError('No authorized role found for this account. Contact your administrator.');
             return null;
         }
+        currentUserId = session.user.id;
         currentUserRole = roleRow.role;
         currentUserSalon = roleRow.salon_id;
         currentTechId = roleRow.tech_id;
@@ -373,6 +383,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function signOut() {
         if (!supabaseClient || isTvLocked || leavingBoard) return;
+        if (sendInFlight) { alert('Please wait for your notification to finish sending.'); return; }
+        if ((notificationQueue.size || retryBatch) && !confirm('Sign out with pending notifications? Unsent selections will be discarded.')) return;
         leavingBoard = true;
         const priorEditor = isEditor;
         let signedOut = false;
@@ -386,6 +398,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const { error } = await supabaseClient.auth.signOut({ scope: 'local' });
             if (error) throw error;
             signedOut = true;
+            notificationQueue.clear();
             currentUserRole = null;
             showScreen('auth');
             window.location.replace(window.location.pathname);
@@ -403,6 +416,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     document.getElementById('home-nav-btn')?.addEventListener('click', async () => {
         if (isTvLocked || !currentUserRole || leavingBoard) return;
+        if (sendInFlight) { alert('Please wait for your notification to finish sending.'); return; }
         if (['receptionist', 'tech'].includes(currentUserRole)) {
             await signOut();
             return;
@@ -427,7 +441,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             `).join('');
             rosterEl.querySelectorAll('[data-remove-tech]').forEach(btn => {
                 btn.onclick = () => {
-                    if (!isEditor || !canManageSalon()) return;
+                    if (!isEditor || sendInFlight || !canManageSalon()) return;
                     const id = btn.dataset.removeTech;
                     pushUndoSnapshot();
                     boardState = boardState.filter(t => t.id !== id);
@@ -446,7 +460,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     document.getElementById('settings-btn')?.addEventListener('click', () => {
-        if (!isEditor || !canManageSalon()) return;
+        if (!isEditor || sendInFlight || !canManageSalon()) return;
         renderSettingsLists();
         document.getElementById('settings-modal')?.classList.remove('hidden');
     });
@@ -455,7 +469,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     document.getElementById('add-tech-btn')?.addEventListener('click', () => {
-        if (!isEditor || !canManageSalon()) return;
+        if (!isEditor || sendInFlight || !canManageSalon()) return;
         const nameInput = document.getElementById('new-tech-name');
         const colorSelect = document.getElementById('new-tech-color');
         const name = nameInput.value.trim();
@@ -756,7 +770,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 slot.dataset.slot = String(i);
                 slot.innerHTML = `<div class="slot-num">${i + 1}</div>`;
                 slot.onclick = () => {
-                    if (!isEditor || !selectedTechId) return;
+                    if (!isEditor || sendInFlight || !selectedTechId) return;
                     lastTokenTap = null;
                     moveTechToColumn(selectedTechId, section, i);
                     selectedTechId = null;
@@ -785,6 +799,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.querySelectorAll('.tech-token, .tech-bank-item').forEach(el => {
             el.classList.toggle('selected', el.dataset.techId === selectedTechId);
         });
+        updateNotificationQueueUI();
     }
 
     function cycleAppointmentMarks(techId) {
@@ -798,6 +813,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function renderAll() {
+        pruneNotificationQueue();
         buildTracks();
         boardState.forEach(tech => {
             if ((tech.section === 'waiting' || tech.section === 'working') && tech.slot !== null) {
@@ -811,7 +827,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     renderAppointmentBars(tok, tech);
                     tok.onclick = (e) => {
                         e.stopPropagation();
-                        if (!isEditor) return;
+                        if (!isEditor || sendInFlight) return;
                         const now = performance.now();
                         if (lastTokenTap && lastTokenTap.id === tech.id && now - lastTokenTap.at <= 400) {
                             // Restore pre-double-tap selection and cycle exactly once.
@@ -827,7 +843,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     tok.oncontextmenu = (e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        if (!isEditor) return;
+                        if (!isEditor || sendInFlight) return;
                         cycleAppointmentMarks(tech.id);
                     };
                     slot.appendChild(tok);
@@ -850,10 +866,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 el.oncontextmenu = (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (isEditor) cycleAppointmentMarks(tech.id);
+                    if (isEditor && !sendInFlight) cycleAppointmentMarks(tech.id);
                 };
                 el.onclick = () => {
-                    if (!isEditor) return;
+                    if (!isEditor || sendInFlight) return;
                     lastTokenTap = null;
                     if (selectedTechId && selectedTechId !== tech.id) {
                         moveTechToBank(selectedTechId);
@@ -871,34 +887,291 @@ document.addEventListener('DOMContentLoaded', async () => {
                 bankEl.appendChild(el);
             });
         }
+        updateNotificationQueueUI();
     }
 
     document.getElementById('undo-btn')?.addEventListener('click', () => {
-        if (!isEditor || !undoStack.length) return;
+        if (!isEditor || sendInFlight || !undoStack.length) return;
         lastTokenTap = null;
         redoStack.push(cloneState(boardState));
         boardState = undoStack.pop();
         commitBoardChange();
     });
     document.getElementById('redo-btn')?.addEventListener('click', () => {
-        if (!isEditor || !redoStack.length) return;
+        if (!isEditor || sendInFlight || !redoStack.length) return;
         lastTokenTap = null;
         undoStack.push(cloneState(boardState));
         boardState = redoStack.pop();
         commitBoardChange();
     });
-    document.getElementById('notify-btn')?.addEventListener('click', () => {
-        if (!isEditor) return;
-        const tech = selectedTechId ? boardState.find(t => t.id === selectedTechId) : null;
-        const codes = Array.from(selectedServices);
-        const msg = codes.length ? codes.map(c => serviceTranslations[c] || c).join(' & ') : 'Have service';
-        recordLogEvent({ action: 'Notification Sent', techName: tech ? tech.name : 'All', from: codes.join(' + ') || 'Service', to: msg });
-        alert(`${tech ? tech.name + ': ' : ''}${msg}`);
-        selectedServices.clear();
-        document.querySelectorAll('.btn-svc').forEach(b => b.classList.remove('selected'));
-    });
+    // ----- Staff notification queue -----
+    function activeTech(id) {
+        const matches = boardState.filter(t => t.id === id);
+        return matches.length === 1 && ['waiting','working'].includes(matches[0].section) ? matches[0] : null;
+    }
+    function removeQueueEntry(id) {
+        const group = notificationQueue.get(id)?.group;
+        notificationQueue.delete(id);
+        // A group needs at least two existing members.
+        if (group && [...notificationQueue.values()].filter(e => e.group === group).length < 2) {
+            for (const e of notificationQueue.values()) if (e.group === group) e.group = null;
+        }
+    }
+    function pruneNotificationQueue() {
+        if (!canAccessLog() || retryBatch || sendInFlight) return;
+        let removed = false;
+        for (const id of notificationQueue.keys()) {
+            if (!activeTech(id)) { removeQueueEntry(id); removed = true; }
+        }
+        if (selectedTechId && !activeTech(selectedTechId)) selectedTechId = null;
+        if (removed) setQueueNotice('Removed pending calls for technicians no longer active.', true);
+    }
+    function setQueueNotice(text, isError = false) {
+        queueNotice = text;
+        queueNoticeIsError = isError;
+        const status = document.getElementById('notification-queue-status');
+        if (status) {
+            status.textContent = text;
+            status.classList.toggle('queue-error', isError);
+            status.classList.toggle('hidden', !text);
+        }
+    }
+    function getQueueEntry(id) {
+        let entry = notificationQueue.get(id);
+        if (!entry) {
+            entry = { codes: new Set(), kind: 'turn', explicit: false, group: null };
+            notificationQueue.set(id, entry);
+        }
+        return entry;
+    }
+    function toggleQueueService(code) {
+        if (!isEditor || sendInFlight || retryBatch || !activeTech(selectedTechId)) return;
+        const entry = getQueueEntry(selectedTechId);
+        if (entry.codes.has(code)) entry.codes.delete(code);
+        else entry.codes.add(code);
+        if (!entry.codes.size && !entry.explicit) removeQueueEntry(selectedTechId);
+        setQueueNotice('');
+        updateNotificationQueueUI();
+    }
+    function setQueueKind(kind) {
+        if (!isEditor || sendInFlight || retryBatch || !activeTech(selectedTechId)) return;
+        const entry = getQueueEntry(selectedTechId);
+        if (entry.kind === kind && entry.explicit && !entry.codes.size) removeQueueEntry(selectedTechId);
+        else { entry.kind = kind; entry.explicit = true; }
+        setQueueNotice('');
+        updateNotificationQueueUI();
+    }
+    function updateNotificationQueueUI() {
+        const notify = document.getElementById('notify-btn');
+        if (!notify || !canAccessLog()) return;
+        const count = retryBatch ? retryBatch.items.length : notificationQueue.size;
+        const controls = !!document.getElementById('clear-queue-btn');
+        if (!controls) return;
+        const locked = !isEditor || sendInFlight || !!retryBatch;
+        const selected = activeTech(selectedTechId);
+        const entry = selected && notificationQueue.get(selected.id);
+        notify.disabled = !isEditor || sendInFlight || count === 0;
+        notify.textContent = sendInFlight ? 'Sending…' : retryBatch ? 'Retry (' + count + ')' : count ? 'Notify (' + count + ')' : 'Notify';
+        notify.classList.toggle('queue-ready', count > 0);
+        const clear = document.getElementById('clear-queue-btn');
+        const together = document.getElementById('together-queue-btn');
+        clear.disabled = !isEditor || sendInFlight || !count;
+        together.disabled = locked || notificationQueue.size < 2;
+        clear.classList.toggle('hidden', !isEditor);
+        together.classList.toggle('hidden', !isEditor);
+        document.querySelectorAll('.btn-svc').forEach(b => {
+            b.disabled = locked || !selected;
+            b.classList.toggle('selected', !!entry?.codes.has(b.dataset.code));
+        });
+        document.querySelectorAll('[data-queue-kind]').forEach(b => {
+            b.disabled = locked || !selected;
+            b.classList.toggle('selected', !!entry && entry.kind === b.dataset.queueKind);
+        });
+        const banner = document.getElementById('selected-tech-banner');
+        if (banner) banner.textContent = selected ? selected.name + (entry?.codes.size ? ' • ' + [...entry.codes].join(' + ') : '') : 'Select tech to apply services';
+        for (const token of document.querySelectorAll('.tech-token')) {
+            token.querySelector('.queue-token-label')?.remove();
+            const pending = notificationQueue.get(token.dataset.techId);
+            token.classList.toggle('has-pending-call', !!pending);
+            if (!pending) continue;
+            const label = document.createElement('span');
+            label.className = 'queue-token-label';
+            const codes = [...pending.codes].join('+');
+            const type = pending.kind === 'appointment' ? 'APT' : '';
+            label.textContent = [type, codes || (type ? '' : 'TURN'), pending.group ? '↔' : ''].filter(Boolean).join(' ');
+            label.title = label.textContent;
+            token.appendChild(label);
+        }
+        setQueueNotice(queueNotice, queueNoticeIsError);
+    }
+    function setTogetherGroup(ids) {
+        if (sendInFlight || retryBatch || !isEditor) return;
+        ids = [...new Set(ids)].filter(id => notificationQueue.has(id) && activeTech(id));
+        if (ids.length < 2) return;
+        const old = notificationQueue.get(ids[0]).group;
+        const oldMembers = old ? [...notificationQueue].filter(([,e]) => e.group === old).map(([id]) => id) : [];
+        const ungroup = old && oldMembers.length === ids.length && ids.every(id => oldMembers.includes(id));
+        const previousGroups = new Set(ids.map(id => notificationQueue.get(id).group).filter(Boolean));
+        for (const entry of notificationQueue.values()) if (previousGroups.has(entry.group)) entry.group = null;
+        if (!ungroup) {
+            const group = crypto.randomUUID();
+            for (const id of ids) notificationQueue.get(id).group = group;
+        }
+        setQueueNotice(ungroup ? 'Together group removed.' : 'Together: ' + ids.map(id => activeTech(id).name).join(', '));
+        updateNotificationQueueUI();
+    }
+    function chooseTogetherGroup() {
+        if (!isEditor || sendInFlight || retryBatch) return;
+        pruneNotificationQueue();
+        const ids = [...notificationQueue.keys()];
+        if (ids.length < 2) return;
+        if (ids.length === 2) { setTogetherGroup(ids); return; }
+        const panel = document.getElementById('queue-group-modal');
+        const list = document.getElementById('queue-group-list');
+        list.replaceChildren();
+        for (const id of ids) {
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox'; input.value = id;
+            label.append(input, document.createTextNode(activeTech(id).name));
+            list.append(label);
+        }
+        panel.classList.remove('hidden');
+    }
+    function buildNotificationBatch() {
+        const items = [];
+        for (const [id, entry] of notificationQueue) {
+            const tech = activeTech(id);
+            if (!tech) throw new Error('A queued technician is no longer active.');
+            const codes = [...entry.codes];
+            let message = tech.name + (entry.kind === 'appointment' ? ', request apt' : ", it's your turn");
+            if (codes.length) message += '\n' + codes.map(c => serviceTranslations[c] || c).join(' + ');
+            if (entry.group) {
+                const companions = [...notificationQueue].filter(([other,e]) => other !== id && e.group === entry.group)
+                    .map(([other]) => activeTech(other)?.name).filter(Boolean);
+                if (companions.length) message += '\nTogether with ' + companions.join(' and ');
+            }
+            items.push({tech_id:id, service_codes:codes, message});
+        }
+        return { id:crypto.randomUUID(), items };
+    }
+    function retryStorageKey() { return 'venqueue_notification_retry_' + currentUserId + '_' + SALON_ID; }
+    function storeRetryBatch() {
+        try {
+            if (retryBatch) sessionStorage.setItem(retryStorageKey(), JSON.stringify(retryBatch));
+            else sessionStorage.removeItem(retryStorageKey());
+        } catch (_) {}
+    }
+    function restoreRetryBatch() {
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(retryStorageKey()) || 'null');
+            if (saved?.id && Array.isArray(saved.items) && saved.items.length) {
+                retryBatch = saved;
+                setQueueNotice('A previous send was not confirmed. Retry the same batch or clear it after checking the inbox.', true);
+            }
+        } catch (_) {}
+    }
+    async function sendNotificationQueue() {
+        if (!isEditor || sendInFlight) return;
+        pruneNotificationQueue();
+        if (!retryBatch && !notificationQueue.size) return;
+        sendInFlight = true;
+        setQueueNotice('');
+        updateNotificationQueueUI();
+        try {
+            // Publish any just-completed board moves before the server validates recipients.
+            if (!await flushPendingUpdates()) {
+                setQueueNotice('Board changes are not saved. Try Notify again after the connection recovers.', true);
+                return;
+            }
+            if (!retryBatch) {
+                retryBatch = buildNotificationBatch();
+                storeRetryBatch();
+            }
+            const batch = retryBatch;
+            const {data,error} = await supabaseClient.rpc('send_tech_notifications', {
+                p_salon_id:SALON_ID, p_batch_id:batch.id, p_items:batch.items
+            });
+            if (error) {
+                // Explicit server rejection rolls the entire transaction back.
+                if (error.code === 'P0001') {
+                    retryBatch = null; storeRetryBatch();
+                    setQueueNotice(error.message || 'The server rejected the notification batch.', true);
+                    return;
+                }
+                throw new Error(error.message || 'Send could not be confirmed.');
+            }
+            if (Number(data?.sent) !== batch.items.length) throw new Error('Send confirmation was incomplete.');
+            retryBatch = null; storeRetryBatch();
+            notificationQueue.clear();
+            for (const item of batch.items) {
+                recordLogEvent({action:'Notification Sent', techName:boardState.find(t=>t.id===item.tech_id)?.name || item.tech_id,
+                    from:item.service_codes.join(' + ') || 'Call', to:item.message});
+            }
+            setQueueNotice('Sent ' + batch.items.length + (batch.items.length === 1 ? ' notification.' : ' notifications.'));
+        } catch (error) {
+            setQueueNotice(retryBatch ? 'Send not confirmed. Retry the same batch to avoid duplicates. ' + (error.message || '') : (error.message || 'Could not prepare the notifications.'), true);
+        } finally {
+            sendInFlight = false;
+            pruneNotificationQueue();
+            updateNotificationQueueUI();
+        }
+    }
+    function clearNotificationQueue() {
+        if (!isEditor || sendInFlight) return;
+        if (retryBatch && !confirm('This send was not confirmed and might already have been delivered. Clear the saved batch anyway?')) return;
+        retryBatch = null; storeRetryBatch();
+        notificationQueue.clear();
+        setQueueNotice('');
+        updateNotificationQueueUI();
+    }
+    function createNotificationQueueUI() {
+        if (document.getElementById('clear-queue-btn')) return;
+        const styles = document.createElement('style');
+        styles.textContent = `
+            #notify-btn:not(.queue-ready) { background:#fff; color:#1d4ed8; border-color:#2563eb; }
+            #notify-btn:disabled:not(.queue-ready) { opacity:1; cursor:default; }
+            #notify-btn.queue-ready { background:#2563eb; color:#fff; }
+            #clear-queue-btn:disabled,#together-queue-btn:disabled,.queue-kind:disabled,.btn-svc:disabled { opacity:.48; cursor:default; }
+            .has-pending-call { flex-direction:column; gap:2px; }
+            .queue-token-label { font-size:clamp(8px,0.75vw,11px); line-height:1.05; max-width:94%; overflow:hidden; overflow-wrap:anywhere; max-height:2.2em; font-weight:800; text-align:center; }
+            #notification-queue-status { margin:0 0 8px; padding:8px 12px; border-radius:6px; background:#eff6ff; color:#1d4ed8; font-size:13px; font-weight:700; overflow-wrap:anywhere; }
+            #notification-queue-status.queue-error { background:#fff2dc; color:#9a3412; }
+            #queue-kind-controls { display:flex; gap:6px; margin:4px 0 8px; }
+            .queue-kind { border:1px solid #cbd5e1; background:#f8fafc; border-radius:7px; padding:6px 11px; font-weight:700; font-size:12px; cursor:pointer; }
+            .queue-kind.selected { background:#dbeafe; border-color:#2563eb; color:#1d4ed8; }
+            #queue-group-list { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:12px 0; }
+            #queue-group-list label { display:flex; align-items:center; gap:8px; font-weight:600; }
+            #queue-group-list input { width:20px;height:20px; }
+        `;
+        document.head.append(styles);
+        const notify = document.getElementById('notify-btn');
+        const clear = document.createElement('button');
+        clear.id='clear-queue-btn';clear.type='button';clear.className='btn-history';clear.textContent='Clear';clear.onclick=clearNotificationQueue;
+        const together = document.createElement('button');
+        together.id='together-queue-btn';together.type='button';together.className='btn-history';together.textContent='Together';together.onclick=chooseTogetherGroup;
+        notify.after(clear,together);
+        notify.onclick=sendNotificationQueue;
+        const status=document.createElement('div');status.id='notification-queue-status';status.className='hidden';status.setAttribute('role','status');
+        document.getElementById('board-container')?.prepend(status);
+        const kinds=document.createElement('div');kinds.id='queue-kind-controls';
+        for (const [kind,text] of [['turn','Turn'],['appointment','Request apt']]) {
+            const b=document.createElement('button');b.type='button';b.className='queue-kind';b.dataset.queueKind=kind;b.textContent=text;b.onclick=()=>setQueueKind(kind);kinds.append(b);
+        }
+        document.getElementById('services-grid')?.before(kinds);
+        const modal=document.createElement('div');modal.id='queue-group-modal';modal.className='modal-backdrop hidden';
+        modal.innerHTML='<div class="modal-card" role="dialog" aria-modal="true" aria-label="Together"><div class="modal-header"><h3>Choose technicians working together</h3><button type="button" class="btn-history" id="queue-group-cancel">Cancel</button></div><div id="queue-group-list"></div><button type="button" id="queue-group-confirm" class="btn-notify">Apply Together</button></div>';
+        document.body.append(modal);
+        document.getElementById('queue-group-cancel').onclick=()=>modal.classList.add('hidden');
+        document.getElementById('queue-group-confirm').onclick=()=>{
+            const ids=[...document.querySelectorAll('#queue-group-list input:checked')].map(e=>e.value);
+            if (ids.length<2) { alert('Choose at least two technicians.'); return; }
+            modal.classList.add('hidden');setTogetherGroup(ids);
+        };
+        restoreRetryBatch();
+    }
     document.getElementById('reset-btn')?.addEventListener('click', () => {
-        if (!isEditor || !confirm('Reset board to Not Working Today?')) return;
+        if (!isEditor || sendInFlight || !confirm('Reset board to Not Working Today?')) return;
         lastTokenTap = null;
         pushUndoSnapshot();
         boardState = boardState.map(t => ({ ...t, section: 'bank', slot: null, aptMarks: 0 }));
@@ -908,13 +1181,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     document.querySelectorAll('.btn-svc').forEach(btn => {
-        btn.onclick = () => {
-            if (!isEditor) return;
-            const code = btn.dataset.code;
-            if (selectedServices.has(code)) selectedServices.delete(code);
-            else selectedServices.add(code);
-            btn.classList.toggle('selected', selectedServices.has(code));
-        };
+        btn.onclick = () => toggleQueueService(btn.dataset.code);
     });
 
     const datePicker = document.getElementById('log-date-picker');
@@ -980,6 +1247,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             #tech-screen .tp-board { display:block; width:100%; color:#fff; background:#2563eb; border-color:#2563eb; margin-top:16px; }
             #tech-screen .tp-caption { color:#64748b; font-size:12px; margin:12px 0; line-height:1.5; }
             #tech-screen .tp-card h2 { font-size:17px; margin:0 0 8px; }
+            #tech-screen .tp-message { padding:12px; margin:10px 0; background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; }
+            #tech-screen .tp-message-text { white-space:pre-line; font-weight:700; font-size:15px; line-height:1.45; overflow-wrap:anywhere; }
+            #tech-screen .tp-message-time { font-size:12px; color:#475569; margin-top:7px; }
+            #tech-screen #tp-inbox-error { color:#92400e; font-size:13px; line-height:1.4; }
             @media (max-width:600px) { #tech-screen { margin-top:4px; } #tech-screen .tp-card { padding:17px; } }
         `;
         document.head.appendChild(styles);
@@ -1000,7 +1271,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             </div>
             <div class="tp-card">
                 <h2>Notifications</h2>
-                <p class="tp-detail">Notifications are not enabled yet.</p>
+                <p class="tp-detail hidden" id="tp-inbox-error" role="alert"></p>
+                <div id="tp-inbox" aria-live="polite"><p class="tp-detail">Loading notifications…</p></div>
             </div>
             <button class="tp-button tp-board" type="button" id="tp-viewboard">View turn board</button>
             <div class="tp-caption" id="tp-last-checked"></div>
@@ -1063,6 +1335,38 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    async function refreshTechInbox() {
+        if (inboxRefreshing || leavingBoard || currentUserRole !== 'tech' || !currentUserId) return;
+        inboxRefreshing = true;
+        const list = document.getElementById('tp-inbox');
+        const status = document.getElementById('tp-inbox-error');
+        try {
+            const {data,error} = await supabaseClient.from('tech_notifications')
+                .select('id,message,created_at')
+                .eq('recipient_user_id',currentUserId).eq('salon_id',SALON_ID).eq('tech_id',currentTechId)
+                .order('created_at',{ascending:false}).limit(30);
+            if (error || !Array.isArray(data)) throw new Error(error?.message || 'Inbox unavailable');
+            if (leavingBoard) return;
+            status.classList.add('hidden');
+            const signature = JSON.stringify(data);
+            if (signature === inboxSignature) return;
+            inboxSignature = signature;
+            list.replaceChildren();
+            if (!data.length) {
+                const empty = document.createElement('p');empty.className='tp-detail';empty.textContent='No notifications yet.';list.append(empty);
+            } else for (const item of data) {
+                const card = document.createElement('article');card.className='tp-message';
+                const message = document.createElement('div');message.className='tp-message-text';message.textContent=item.message;
+                const time = document.createElement('div');time.className='tp-message-time';
+                time.textContent=new Date(item.created_at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+                card.append(message,time);list.append(card);
+            }
+        } catch (err) {
+            status.textContent='Unable to refresh your notifications. Retrying automatically.';
+            status.classList.remove('hidden');
+            if (inboxSignature === null) list.textContent='';
+        } finally { inboxRefreshing = false; }
+    }
     async function startTechSync() {
         createTechDashboard();
         showScreen('tech');
@@ -1071,10 +1375,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         activeBoardChannel = supabaseClient.channel('tech-status-' + SALON_ID)
             .on('postgres_changes', { event:'*', schema:'public', table:'turn_boards', filter:'salon_id=eq.' + SALON_ID }, refreshTechDashboard)
             .subscribe();
-        await refreshTechDashboard();
+        supabaseClient.channel('tech-inbox-' + currentUserId)
+            .on('postgres_changes', {event:'INSERT',schema:'public',table:'tech_notifications',filter:'recipient_user_id=eq.'+currentUserId},refreshTechInbox)
+            .subscribe();
+        await Promise.all([refreshTechDashboard(),refreshTechInbox()]);
         setInterval(refreshTechDashboard, 10000);
+        setInterval(refreshTechInbox, 5000);
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden) refreshTechDashboard();
+            if (!document.hidden) { refreshTechDashboard(); refreshTechInbox(); }
         });
     }
 
@@ -1095,6 +1403,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         await loadSalonConfig();
         await loadBoardFromSupabase();
         if (canAccessLog()) {
+            createNotificationQueueUI();
             await loadTurnLogFromSupabase(selectedLogDate);
             subscribeToRealtimeTurnLog(selectedLogDate);
         }
@@ -1122,7 +1431,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     window.addEventListener('beforeunload', (event) => {
-        if (!isTvLocked && (boardDirty || logDirty || boardSaving || logSaving)) {
+        if (!isTvLocked && !leavingBoard && (boardDirty || logDirty || boardSaving || logSaving || notificationQueue.size || sendInFlight || retryBatch)) {
             event.preventDefault();
             event.returnValue = '';
         }
