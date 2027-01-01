@@ -83,6 +83,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     let logDirty = null;
     let logSaving = null;
     let lastBoardUpdatedAt = null;
+    let loadedBoardDay = null;
+    let dayRefreshRunning = false;
     let leavingBoard = false;
     let boardSaveError = '';
     let logSaveError = '';
@@ -107,16 +109,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     const dateEl = document.getElementById('current-date');
     if (dateEl) {
         dateEl.innerText = new Date().toLocaleDateString('en-US', {
-            weekday: 'long', month: 'short', day: 'numeric'
+            weekday: 'long', month: 'short', day: 'numeric', timeZone:'America/Chicago'
         });
     }
 
     function cloneState(s) { return JSON.parse(JSON.stringify(s)); }
     function formatDateKey(d = new Date()) {
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d).map(p=>[p.type,p.value]));
+        return parts.year+'-'+parts.month+'-'+parts.day;
     }
     function formatTimestamp(d = new Date()) {
-        return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+        return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone:'America/Chicago' });
     }
     function formatLocation(section, slot) {
         if (section === 'bank' || slot === null || slot === undefined) return 'Not Working';
@@ -221,7 +224,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function applyRolePermissions() {
-        isEditor = !leavingBoard && boardLoaded && canAccessLog();
+        isEditor = !leavingBoard && boardLoaded && canAccessLog() && loadedBoardDay===formatDateKey();
         document.getElementById('settings-btn')?.classList.toggle('hidden', !canManageSalon() || !isEditor);
         document.getElementById('reset-btn')?.classList.toggle('hidden', !isEditor);
         document.getElementById('undo-btn')?.classList.toggle('hidden', !isEditor);
@@ -1321,7 +1324,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function recordLogEvent({ action, techName, techId, from, to }) {
-        if (!isEditor) return;
+        if (!isEditor || loadedBoardDay!==formatDateKey()) return;
         const today = formatDateKey();
         const log = getTurnLogForDate(today);
         log.push({ timestamp: formatTimestamp(), iso: new Date().toISOString(), action, techName: techName || '—', techId: techId || null, from: from || '—', to: to || '—' });
@@ -1379,14 +1382,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function loadBoardFromSupabase() {
         const { data, error } = await supabaseClient.from('turn_boards')
-            .select('board_state, updated_at').eq('salon_id', SALON_ID).maybeSingle();
+            .select('board_state, updated_at, board_day').eq('salon_id', SALON_ID).maybeSingle();
         if (error) throw new Error('Could not load the saved turn board. ' + error.message);
         if (data && Array.isArray(data.board_state)) {
             boardState = normalizeBoardState(data.board_state);
             lastBoardUpdatedAt = data.updated_at;
+            loadedBoardDay = data.board_day;
         } else if (!data && currentUserRole === 'super_admin' && SALON_ID !== 'perkins-rowe') {
             // New locations start empty. Never copy the Perkins Rowe roster.
             boardState = [];
+            loadedBoardDay = formatDateKey();
         } else {
             throw new Error('No saved turn board was found for this salon. Contact your administrator.');
         }
@@ -1403,15 +1408,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Send one snapshot at a time; an edit during a save remains pending.
         const snapshot = cloneState(boardState);
         const snapshotJson = JSON.stringify(snapshot);
-        const timestamp = new Date().toISOString();
+        const expectedDay=loadedBoardDay;
         boardSaving = (async () => {
             try {
-                const { error } = await supabaseClient.from('turn_boards').upsert({
-                    salon_id: SALON_ID, board_state: snapshot, updated_at: timestamp
-                }, { onConflict: 'salon_id' });
+                const { data,error } = await supabaseClient.rpc('save_turn_board_v2',{
+                    p_salon_id:SALON_ID,p_expected_day:expectedDay,p_board_state:snapshot
+                });
                 if (error) throw error;
+                if(data?.board_day!==expectedDay||!data.updated_at)throw new Error('Board write not confirmed.');
                 if (JSON.stringify(boardState) === snapshotJson) boardDirty = false;
-                lastBoardUpdatedAt = timestamp;
+                lastBoardUpdatedAt = data.updated_at;
                 boardSaveError = '';
                 updateSaveStatus();
                 return true;
@@ -1853,7 +1859,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             items.push({tech_id:id, service_codes:codes, message});
         }
-        return { id:crypto.randomUUID(), items };
+        return { id:crypto.randomUUID(), items, boardDay:loadedBoardDay };
     }
     function retryStorageKey() { return 'venqueue_notification_retry_' + currentUserId + '_' + SALON_ID; }
     function storeRetryBatch() {
@@ -1867,13 +1873,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             const saved = JSON.parse(sessionStorage.getItem(retryStorageKey()) || 'null');
             if (saved?.id && Array.isArray(saved.items) && saved.items.length) {
                 retryBatch = saved;
-                setQueueNotice(saved.blocked ? 'A previously unconfirmed batch includes a completed turn. Check the inbox, then Clear the saved batch.' :
+                if(saved.boardDay!==loadedBoardDay)retryBatch.blocked=true;
+                setQueueNotice(retryBatch.blocked ? 'A previously unconfirmed batch includes a completed turn. Check the inbox, then Clear the saved batch.' :
                     'A previous send was not confirmed. Retry the same batch or clear it after checking the inbox.', true);
             }
         } catch (_) {}
     }
     async function sendNotificationQueue() {
         if (!isEditor || sendInFlight) return;
+        if(loadedBoardDay!==formatDateKey()){void checkSalonDay();return;}
         pruneNotificationQueue();
         if (retryBatch?.blocked || (!retryBatch && !notificationQueue.size)) return;
         sendInFlight = true;
@@ -2057,8 +2065,41 @@ document.addEventListener('DOMContentLoaded', async () => {
         };
     });
 
+    async function checkSalonDay() {
+        if(!canAccessLog()||leavingBoard||!boardLoaded||dayRefreshRunning||loadedBoardDay===formatDateKey())return;
+        dayRefreshRunning=true;
+        isEditor=false;
+        applyRolePermissions();
+        boardSaveError='New salon day. Waiting for midnight reset…';
+        updateSaveStatus();
+        try {
+            if(sendInFlight)return;
+            if(saveTimer){clearTimeout(saveTimer);saveTimer=null;}
+            if(boardSaving)await boardSaving;
+            if(logSaveTimer){clearTimeout(logSaveTimer);logSaveTimer=null;}
+            if(logSaving)await logSaving;
+            if(logDirty&&!await saveTurnLogToSupabase(logDirty.dateKey,logDirty.data)){
+                boardSaveError='New day: prior Turn Log has not saved. Check your connection.';
+                updateSaveStatus();return;
+            }
+            if(boardDirty){
+                boardSaveError='New day: an old board edit was not saved. Refresh when ready; the unsaved position will not carry into today.';
+                updateSaveStatus();return;
+            }
+            const {data,error}=await supabaseClient.from('turn_boards')
+                .select('board_day').eq('salon_id',SALON_ID).maybeSingle();
+            if(error||data?.board_day!==formatDateKey())return;
+            if(retryBatch||notificationQueue.size) {
+                retryBatch=null;notificationQueue.clear();storeRetryBatch();
+            }
+            window.location.reload();
+        } catch (_) { /* retry the day check on the next interval */ }
+        finally {dayRefreshRunning=false;}
+    }
     function applyRemoteBoard(row) {
-        if (!Array.isArray(row?.board_state) || boardDirty || boardSaving) return;
+        if (!Array.isArray(row?.board_state))return;
+        if(canAccessLog()&&row.board_day!==loadedBoardDay){void checkSalonDay();return;}
+        if (boardDirty || boardSaving) return;
         if (lastBoardUpdatedAt && row.updated_at &&
             Date.parse(row.updated_at) < Date.parse(lastBoardUpdatedAt)) return;
         isApplyingRemoteUpdate = true;
@@ -2072,6 +2113,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
         lastBoardUpdatedAt = row.updated_at || lastBoardUpdatedAt;
+        loadedBoardDay = row.board_day || loadedBoardDay;
         renderAll();
         isApplyingRemoteUpdate = false;
     }
@@ -2205,7 +2247,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         techRefreshInProgress = true;
         try {
             const {data,error} = await supabaseClient.from('turn_boards')
-                .select('board_state, updated_at').eq('salon_id', SALON_ID).maybeSingle();
+                .select('board_state, updated_at, board_day').eq('salon_id', SALON_ID).maybeSingle();
             if (error || !Array.isArray(data?.board_state)) throw new Error(error?.message || 'Board unavailable');
             if (leavingBoard) return;
             boardState = normalizeBoardState(data.board_state);
@@ -2454,12 +2496,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         applyRolePermissions();
         renderAll();
         renderTurnLog();
+        if(canAccessLog()){
+            void checkSalonDay();
+            setInterval(checkSalonDay,5000);
+            document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkSalonDay();});
+        }
         // TV fallback: keep it fresh even if the TV browser loses Realtime.
         if (isTvLocked || currentUserRole === 'tech') {
             setInterval(async () => {
                 try {
                     const { data, error } = await supabaseClient.from('turn_boards')
-                        .select('board_state, updated_at').eq('salon_id', SALON_ID).maybeSingle();
+                        .select('board_state, updated_at, board_day').eq('salon_id', SALON_ID).maybeSingle();
                     if (error || !data) throw new Error(error?.message || 'Board not available');
                     if (data.updated_at !== lastBoardUpdatedAt) applyRemoteBoard(data);
                     syncStatus('');
