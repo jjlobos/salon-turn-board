@@ -1,16 +1,13 @@
-
 document.addEventListener('DOMContentLoaded', async () => {
     const SUPABASE_URL = 'https://qbziwjfyyoxxbhmhufyf.supabase.co';
     const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_HZ46dIMz1E9l12CcSiz5mg_ZBBfQmzl';
 
-    // Development environment indicator
+    // DEVELOPMENT ONLY: never deploy this configuration to production.
     document.title = 'VenQueue - Development';
-
     const devBanner = document.createElement('div');
     devBanner.textContent = 'DEVELOPMENT MODE — TEST DATA ONLY';
-    devBanner.style.cssText = 'background:#fef3c7;color:#92400e;text-align:center;padding:8px;font-size:13px;font-weight:bold;border-radius:6px;margin-bottom:10px;';
+    devBanner.style.cssText = 'background:#fff2bf;color:#78350f;text-align:center;padding:8px;font-size:13px;font-weight:bold;border-radius:5px;margin-bottom:12px;';
     document.body.prepend(devBanner);
-
 
     const urlParams = new URLSearchParams(window.location.search);
     const SALON_ID = (urlParams.get('salon') || 'perkins-rowe').trim().toLowerCase();
@@ -48,6 +45,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     let serviceTranslations = { ...DEFAULT_TRANSLATIONS };
     let currentUserRole = isTvLocked ? 'tv' : null;
     let currentUserSalon = null;
+    let currentTechId = null;
+    let currentTechName = '';
+    let techRefreshInProgress = false;
+    let techLastChecked = null;
     let isEditor = false;
     let boardState = [];
     let boardLoaded = false;
@@ -154,6 +155,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('auth-screen')?.classList.toggle('hidden', name !== 'auth');
         document.getElementById('home-screen')?.classList.toggle('hidden', name !== 'home');
         document.getElementById('app-shell')?.classList.toggle('hidden', name !== 'board');
+        document.getElementById('tech-screen')?.classList.toggle('hidden', name !== 'tech');
     }
 
     async function loadSalonConfig() {
@@ -194,6 +196,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (nav) {
             nav.innerText = ['receptionist', 'tech'].includes(currentUserRole) ? 'Sign Out' : 'Home';
             nav.classList.toggle('hidden', isTvLocked);
+        }
+        if (currentUserRole === 'tech' && nav && !document.getElementById('my-status-nav')) {
+            const back = document.createElement('button');
+            back.id = 'my-status-nav';
+            back.className = 'btn-history';
+            back.type = 'button';
+            back.textContent = 'My Status';
+            back.onclick = () => { window.location.search = '?salon=' + encodeURIComponent(SALON_ID) + '&screen=tech'; };
+            nav.after(back);
         }
         updateUndoRedoButtons();
     }
@@ -267,7 +278,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const { data: roleRow, error: roleError } = await supabaseClient
             .from('user_roles')
-            .select('role, salon_id, tech_name')
+            .select('role, salon_id, tech_name, tech_id')
             .eq('user_id', session.user.id)
             .maybeSingle();
 
@@ -277,6 +288,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         currentUserRole = roleRow.role;
         currentUserSalon = roleRow.salon_id;
+        currentTechId = roleRow.tech_id;
+        currentTechName = roleRow.tech_name || '';
+        if (currentUserRole === 'tech' && !currentTechId) {
+            currentUserRole = null;
+            showAuthError('No technician circle is linked to this account. Contact your administrator.');
+            return null;
+        }
         if (currentUserRole !== 'super_admin') {
             if (!currentUserSalon) {
                 currentUserRole = null;
@@ -285,7 +303,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             if (currentUserSalon !== SALON_ID) {
                 // Front Desk always opens VIEW board for its assigned salon.
-                const screen = currentUserRole === 'manager' && initialScreen !== 'board' ? 'home' : 'board';
+                const screen = initialScreen === 'board' ? 'board' :
+                    currentUserRole === 'manager' ? 'home' : currentUserRole === 'tech' ? 'tech' : 'board';
                 window.location.replace('?salon=' + encodeURIComponent(currentUserSalon) + '&screen=' + screen);
                 return null;
             }
@@ -296,6 +315,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (currentUserRole === 'super_admin' || currentUserRole === 'manager') {
             return initialScreen === 'board' ? 'board' : 'home';
         }
+        if (currentUserRole === 'tech') return initialScreen === 'board' ? 'board' : 'tech';
         return 'board';
     }
 
@@ -916,6 +936,128 @@ document.addEventListener('DOMContentLoaded', async () => {
         isApplyingRemoteUpdate = false;
     }
 
+    // Personal, read-only technician dashboard. Uses the existing authenticated
+    // board permissions and matches by exact technician ID, never by display name.
+    function createTechDashboard() {
+        const styles = document.createElement('style');
+        styles.textContent = `
+            #tech-screen { width:100%; max-width:560px; margin:12px auto 32px; color:#0f172a; }
+            #tech-screen .tp-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:4px 0 20px; }
+            #tech-screen .tp-brand { font-size:25px; font-weight:900; letter-spacing:-1px; }
+            #tech-screen .tp-salon { color:#475569; font-size:13px; margin-top:4px; }
+            #tech-screen .tp-greeting { font-size:24px; font-weight:800; margin:9px 0 18px; overflow-wrap:anywhere; }
+            #tech-screen .tp-card { border:1px solid #dbe2ea; border-radius:18px; padding:20px; margin:12px 0; background:#fff; box-shadow:0 2px 7px #0f172a09; }
+            #tech-screen .tp-label { font-size:13px; font-weight:700; color:#475569; }
+            #tech-screen .tp-status { display:flex; gap:8px; align-items:center; margin:12px 0; }
+            #tech-screen .tp-dot { width:12px; height:12px; flex:0 0 12px; border-radius:50%; background:#94a3b8; }
+            #tech-screen [data-state="waiting"] .tp-dot { background:#ef4444; }
+            #tech-screen [data-state="working"] .tp-dot { background:#2563eb; }
+            #tech-screen .tp-value { font-size:30px; font-weight:900; letter-spacing:-.8px; overflow-wrap:anywhere; }
+            #tech-screen .tp-detail { color:#475569; font-size:14px; margin:0; line-height:1.5; }
+            #tech-screen .tp-alert { color:#92400e; background:#fffbeb; border:1px solid #fde68a; padding:12px; border-radius:12px; font-size:14px; margin:12px 0; }
+            #tech-screen .tp-button { border:1px solid #cbd5e1; background:#fff; color:#0f172a; border-radius:12px; min-height:44px; font-size:14px; font-weight:700; padding:10px 14px; cursor:pointer; }
+            #tech-screen .tp-button:focus-visible { outline:3px solid #93c5fd; outline-offset:2px; }
+            #tech-screen .tp-board { display:block; width:100%; color:#fff; background:#2563eb; border-color:#2563eb; margin-top:16px; }
+            #tech-screen .tp-caption { color:#64748b; font-size:12px; margin:12px 0; line-height:1.5; }
+            #tech-screen .tp-card h2 { font-size:17px; margin:0 0 8px; }
+            @media (max-width:600px) { #tech-screen { margin-top:4px; } #tech-screen .tp-card { padding:17px; } }
+        `;
+        document.head.appendChild(styles);
+        const panel = document.createElement('section');
+        panel.id = 'tech-screen';
+        panel.className = 'hidden';
+        panel.innerHTML = `
+            <div class="tp-header">
+                <div><div class="tp-brand">VenQueue</div><div class="tp-salon" id="tp-salon"></div></div>
+                <button class="tp-button" type="button" id="tp-signout">Sign out</button>
+            </div>
+            <h1 class="tp-greeting" id="tp-greeting"></h1>
+            <div class="tp-alert hidden" id="tp-error" role="alert"></div>
+            <div class="tp-card" id="tp-status-card" aria-live="polite" aria-atomic="true">
+                <div class="tp-label">Your current status</div>
+                <div class="tp-status"><span class="tp-dot" aria-hidden="true"></span><div class="tp-value" id="tp-status">Loading…</div></div>
+                <p class="tp-detail" id="tp-slot"></p>
+            </div>
+            <div class="tp-card">
+                <h2>Notifications</h2>
+                <p class="tp-detail">Notifications are not enabled yet.</p>
+            </div>
+            <button class="tp-button tp-board" type="button" id="tp-viewboard">View turn board</button>
+            <div class="tp-caption" id="tp-last-checked"></div>
+        `;
+        document.body.appendChild(panel);
+        document.getElementById('tp-salon').textContent = salonName();
+        document.getElementById('tp-greeting').textContent = currentTechName ? 'Hi, ' + currentTechName : 'My status';
+        document.getElementById('tp-signout').onclick = signOut;
+        document.getElementById('tp-viewboard').onclick = () => {
+            window.location.search = '?salon=' + encodeURIComponent(SALON_ID) + '&screen=board';
+        };
+    }
+
+    function techDashboardError(message) {
+        const error = document.getElementById('tp-error');
+        error.textContent = message;
+        error.classList.toggle('hidden', !message);
+    }
+
+    function renderTechDashboard() {
+        const matches = boardState.filter(t => t.id === currentTechId);
+        const statusCard = document.getElementById('tp-status-card');
+        const status = document.getElementById('tp-status');
+        const slot = document.getElementById('tp-slot');
+        if (matches.length !== 1) {
+            statusCard.dataset.state = 'unavailable';
+            status.textContent = 'Unavailable';
+            slot.textContent = 'Your assigned circle could not be uniquely located.';
+            techDashboardError('Please ask your manager to check your technician account.');
+        } else {
+            const tech = matches[0];
+            document.getElementById('tp-greeting').textContent = 'Hi, ' + tech.name;
+            statusCard.dataset.state = tech.section;
+            status.textContent = tech.section === 'waiting' ? 'Waiting' :
+                tech.section === 'working' ? 'Working' : 'Not working today';
+            slot.textContent = tech.section === 'bank' ? 'No active board slot' : 'Board slot ' + (tech.slot + 1);
+            techDashboardError('');
+        }
+        const checked = document.getElementById('tp-last-checked');
+        checked.textContent = 'Last checked ' + techLastChecked.toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', second:'2-digit' });
+    }
+
+    async function refreshTechDashboard() {
+        if (techRefreshInProgress || leavingBoard || currentUserRole !== 'tech') return;
+        techRefreshInProgress = true;
+        try {
+            const {data,error} = await supabaseClient.from('turn_boards')
+                .select('board_state, updated_at').eq('salon_id', SALON_ID).maybeSingle();
+            if (error || !Array.isArray(data?.board_state)) throw new Error(error?.message || 'Board unavailable');
+            if (leavingBoard) return;
+            boardState = normalizeBoardState(data.board_state);
+            techLastChecked = new Date();
+            renderTechDashboard();
+        } catch (err) {
+            if (leavingBoard) return;
+            techDashboardError('Unable to refresh your status. ' + (techLastChecked ? 'The displayed status may be out of date.' : 'Trying again automatically.'));
+            if (!techLastChecked) document.getElementById('tp-status').textContent = 'Unavailable';
+        } finally {
+            techRefreshInProgress = false;
+        }
+    }
+
+    async function startTechSync() {
+        createTechDashboard();
+        showScreen('tech');
+        await loadSalonConfig();
+        if (leavingBoard) return;
+        activeBoardChannel = supabaseClient.channel('tech-status-' + SALON_ID)
+            .on('postgres_changes', { event:'*', schema:'public', table:'turn_boards', filter:'salon_id=eq.' + SALON_ID }, refreshTechDashboard)
+            .subscribe();
+        await refreshTechDashboard();
+        setInterval(refreshTechDashboard, 10000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) refreshTechDashboard();
+        });
+    }
+
     async function startBoardSync() {
         await loadSalonConfig();
         await loadBoardFromSupabase();
@@ -931,7 +1073,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         renderAll();
         renderTurnLog();
         // TV fallback: keep it fresh even if the TV browser loses Realtime.
-        if (isTvLocked) {
+        if (isTvLocked || currentUserRole === 'tech') {
             setInterval(async () => {
                 try {
                     const { data, error } = await supabaseClient.from('turn_boards')
@@ -940,7 +1082,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (data.updated_at !== lastBoardUpdatedAt) applyRemoteBoard(data);
                     syncStatus('');
                 } catch (error) {
-                    syncStatus('TV connection interrupted. Display may be out of date.');
+                    syncStatus('Connection interrupted. Display may be out of date.');
                 }
             }, 10000);
         }
@@ -956,6 +1098,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
         const screen = await initAuthAndRouting();
         if (screen === 'board') await startBoardSync();
+        if (screen === 'tech') await startTechSync();
         if (screen) showScreen(screen);
     } catch (error) {
         console.error(error);
@@ -963,6 +1106,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (isTvLocked) document.getElementById('login-form')?.classList.add('hidden');
     }
 });
+
+
+
 
 
 
