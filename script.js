@@ -673,12 +673,34 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function buildTracks() {
+        
+        const visibleSlots = isTvLocked
+            ? boardState.reduce((count, tech) => {
+                if (
+                    (tech.section === 'waiting' ||
+                     tech.section === 'working') &&
+                    Number.isInteger(tech.slot) &&
+                    tech.slot >= 0 &&
+                    tech.slot < SLOT_COUNT
+                ) {
+                    return Math.max(count, tech.slot + 1);
+                }
+                return count;
+            }, 1)
+            : SLOT_COUNT;
+
+        if (isTvLocked) {
+            document.body.style.setProperty(
+                '--tv-columns', visibleSlots
+            );
+        }
+
         ['waiting-row', 'working-row-track'].forEach((id, sIdx) => {
             const section = sIdx === 0 ? 'waiting' : 'working';
             const el = document.getElementById(id);
             if (!el) return;
             el.innerHTML = '';
-            for (let i = 0; i < SLOT_COUNT; i++) {
+            for (let i = 0; i < visibleSlots; i++) {
                 const slot = document.createElement('div');
                 slot.className = 'slot';
                 slot.dataset.section = section;
