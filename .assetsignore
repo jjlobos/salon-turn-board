@@ -2,3 +2,8 @@
 !/index.html
 !/script.js
 !/style.css
+!/manifest.webmanifest
+!/sw.js
+!/app-icon-192.png
+!/app-icon-512.png
+!/apple-touch-icon.png
