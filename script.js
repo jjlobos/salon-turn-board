@@ -13,6 +13,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const SALON_ID = (urlParams.get('salon') || 'perkins-rowe').trim().toLowerCase();
     const isTvLocked = (urlParams.get('view') || '').trim().toLowerCase() === 'tv';
     const initialScreen = (urlParams.get('screen') || '').trim().toLowerCase();
+    const freshLogin = urlParams.get('signedin') === '1';
     const SALON_NAMES = {
         'perkins-rowe': 'Venetian Nail Spa — Perkins Rowe',
         'boss-salon-1': 'Venetian Nail Spa — Vintage Park'
@@ -152,6 +153,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function showScreen(name) {
+        const techBoard = name === 'board' && currentUserRole === 'tech' && !isTvLocked;
+        document.body.classList.toggle('tv-view', isTvLocked || techBoard);
+        document.body.classList.toggle('tech-board-view', techBoard);
         document.getElementById('auth-screen')?.classList.toggle('hidden', name !== 'auth');
         document.getElementById('home-screen')?.classList.toggle('hidden', name !== 'home');
         document.getElementById('app-shell')?.classList.toggle('hidden', name !== 'board');
@@ -190,6 +194,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('redo-btn')?.classList.toggle('hidden', !isEditor);
         document.getElementById('notify-btn')?.classList.toggle('hidden', !isEditor);
         document.getElementById('middle-split-panel')?.classList.toggle('hidden', !canAccessLog());
+        document.getElementById('bank-section')?.classList.toggle('hidden', currentUserRole === 'tech');
         const rolePill = document.getElementById('role-pill');
         if (rolePill) rolePill.innerText = roleName();
         const nav = document.getElementById('home-nav-btn');
@@ -295,6 +300,17 @@ document.addEventListener('DOMContentLoaded', async () => {
             showAuthError('No technician circle is linked to this account. Contact your administrator.');
             return null;
         }
+        // Fresh technician logins always start at their personal dashboard,
+        // even when the sign-in was opened using a saved board link.
+        if (freshLogin && currentUserRole === 'tech' && currentUserSalon) {
+            window.location.replace('?salon=' + encodeURIComponent(currentUserSalon) + '&screen=tech');
+            return null;
+        }
+        if (freshLogin) {
+            const cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete('signedin');
+            window.history.replaceState(null, '', cleanUrl.href);
+        }
         if (currentUserRole !== 'super_admin') {
             if (!currentUserSalon) {
                 currentUserRole = null;
@@ -334,8 +350,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
             if (error) throw error;
-            // Reload so no data, selection, or subscriptions from another account linger.
-            window.location.reload();
+            // Reload with a fresh-login marker so routing can use the verified role.
+            // Admin/manager/front-desk bookmarks keep their existing behavior.
+            const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.set('signedin', '1');
+            window.location.replace(nextUrl.href);
         } catch (error) {
             if (errEl) errEl.innerText = error.message || 'Sign in failed. Please try again.';
             if (submit) submit.disabled = false;
@@ -703,8 +722,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function buildTracks() {
-        
-        const visibleSlots = isTvLocked
+        const tvLayout = isTvLocked || currentUserRole === 'tech';
+        const visibleSlots = tvLayout
             ? boardState.reduce((count, tech) => {
                 if (
                     (tech.section === 'waiting' ||
@@ -719,7 +738,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }, 1)
             : SLOT_COUNT;
 
-        if (isTvLocked) {
+        if (tvLayout) {
             document.body.style.setProperty(
                 '--tv-columns', visibleSlots
             );
@@ -819,6 +838,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const bankEl = document.getElementById('manager-bank');
         if (bankEl) {
             bankEl.innerHTML = '';
+            if (currentUserRole === 'tech') return;
             boardState.filter(t => t.section === 'bank').forEach(tech => {
                 const el = document.createElement('div');
                 el.className = `tech-bank-item ${tech.skill}${selectedTechId === tech.id ? ' selected' : ''}`;
@@ -1059,6 +1079,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function startBoardSync() {
+        if (currentUserRole === 'tech') {
+            const styles = document.createElement('style');
+            styles.textContent = `
+                body.tech-board-view .active-rows-group { overflow-x:auto; padding-bottom:6px; }
+                body.tech-board-view .slots-row { min-width:calc(var(--tv-columns) * 64px + 14px); }
+                body.tech-board-view { --tv-token-size: max(48px, min(25vh, calc((100vw - 48px) / var(--tv-columns) - 8px))); }
+                body.tech-board-view .tech-token { font-size:max(11px, calc(var(--tv-token-size) * 0.23)); overflow-wrap:anywhere; touch-action:auto; }
+                body.tech-board-view .slot { height:clamp(88px, 20vh, 300px); }
+                body.tech-board-view .apt-bar { height:4px; }
+                body.tech-board-view .header-left { flex:1 1 auto; }
+            `;
+            document.head.appendChild(styles);
+        }
         await loadSalonConfig();
         await loadBoardFromSupabase();
         if (canAccessLog()) {
@@ -1106,9 +1139,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (isTvLocked) document.getElementById('login-form')?.classList.add('hidden');
     }
 });
-
-
-
 
 
 
