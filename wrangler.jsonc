@@ -1,4 +1,8 @@
-/*
-!/index.html
-!/script.js
-!/style.css
+{
+  "name": "salon-turn-board",
+  "compatibility_date": "2026-12-31",
+  "assets": {
+    "directory": "./"
+  },
+  "previews": {}
+}
