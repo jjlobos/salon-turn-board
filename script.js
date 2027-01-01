@@ -384,9 +384,170 @@ document.addEventListener('DOMContentLoaded', async () => {
         return !boardDirty && !logDirty;
     }
 
+    // Web Push is opt-in and attached to the authenticated account, not its name.
+    let pushRegistration = null;
+    let pushPublicKey = null;
+    let pushSubscription = null;
+    let pushEnabled = false;
+    let pushBusy = false;
+
+    async function pushApi(action, params = {}) {
+        const {data,error} = await supabaseClient.auth.getSession();
+        const session = data?.session;
+        if (error || !session || session.user.id !== currentUserId) throw new Error('Please sign in again.');
+        const controller = new AbortController();
+        const timer = setTimeout(()=>controller.abort(),25000);
+        let response, result;
+        try {
+            response = await fetch(SUPABASE_URL + '/functions/v1/venqueue-push', {
+                method:'POST',
+                headers:{'Content-Type':'application/json', apikey:SUPABASE_PUBLISHABLE_KEY, Authorization:'Bearer ' + session.access_token},
+                body:JSON.stringify({...params,action}),
+                cache:'no-store',
+                signal:controller.signal
+            });
+            result = await response.json().catch(()=>({}));
+        } finally { clearTimeout(timer); }
+        if (!response.ok) {
+            const err = new Error('Notification service unavailable (' + response.status + ').');
+            err.code = result.error;
+            throw err;
+        }
+        return result;
+    }
+
+    function pushKeyBytes(value) {
+        if (!/^B[A-Za-z0-9_-]{86}$/.test(value)) throw new Error('Invalid notification public key.');
+        const raw = atob(value.replace(/-/g,'+').replace(/_/g,'/') + '=');
+        return Uint8Array.from(raw, ch=>ch.charCodeAt(0));
+    }
+
+    function pushUI(message, text, disabled = false) {
+        const status = document.getElementById('tp-push-status');
+        const button = document.getElementById('tp-push-button');
+        if (status) status.textContent = message;
+        if (button) { button.textContent = text; button.disabled = disabled; }
+    }
+
+    function pushSupported() {
+        return window.isSecureContext && 'serviceWorker' in navigator &&
+            'PushManager' in window && 'Notification' in window;
+    }
+
+    async function preparePush() {
+        if (pushBusy || leavingBoard || currentUserRole !== 'tech') return;
+        if (!pushSupported()) {
+            pushUI('On iPhone, open VenQueue from its Home Screen icon. If you already did, check that iOS supports web push.','Notifications unavailable',true);
+            return;
+        }
+        if (Notification.permission === 'denied') {
+            pushUI('Notifications are blocked. You can allow them in your device or browser notification settings.','Notifications blocked',true);
+            return;
+        }
+        pushBusy = true;
+        pushUI('Checking notification settings…','Please wait…',true);
+        try {
+            let readyTimer;
+            try {
+                pushRegistration = await Promise.race([
+                    navigator.serviceWorker.ready,
+                    new Promise((_,reject)=>{readyTimer=setTimeout(()=>reject(new Error('Service worker not ready.')),10000);})
+                ]);
+            } finally { clearTimeout(readyTimer); }
+            if (!pushRegistration?.active || !pushRegistration.pushManager) throw new Error('Service worker unavailable.');
+            pushPublicKey = pushKeyBytes((await pushApi('public-key')).publicKey);
+            pushSubscription = await pushRegistration.pushManager.getSubscription();
+            pushEnabled = false;
+            if (pushSubscription) {
+                const result = await pushApi('status',{endpoint:pushSubscription.endpoint});
+                pushEnabled = result.registered === true;
+            }
+            if (pushEnabled) pushUI('Phone notifications are enabled on this device.','Disable notifications');
+            else pushUI('Receive a phone alert when the front desk calls you.','Enable notifications');
+        } catch (error) {
+            pushPublicKey = null;
+            pushUI('Could not connect to the notification service. Tap to try again.','Retry setup');
+        } finally { pushBusy = false; }
+    }
+
+    async function removeDevicePush() {
+        if (!('serviceWorker' in navigator)) return;
+        const reg = pushRegistration || await navigator.serviceWorker.getRegistration();
+        if (!reg?.pushManager) return;
+        const s = await reg.pushManager.getSubscription();
+        if (s) {
+            // Remove the server-side association before ending the authenticated session.
+            // If the server is temporarily unavailable, browser unsubscribe still stops delivery.
+            let removed = false, unsubscribed = false;
+            try { await pushApi('unregister',{endpoint:s.endpoint}); removed = true; } catch (_) {}
+            try {
+                await s.unsubscribe();
+                unsubscribed = !(await reg.pushManager.getSubscription());
+            } catch (_) {}
+            if (!removed && !unsubscribed) throw new Error('Unable to disconnect phone notifications. Check your connection and retry.');
+        }
+        try { for (const n of await reg.getNotifications()) n.close(); } catch (_) {}
+        pushSubscription = null;
+        pushEnabled = false;
+    }
+
+    async function handlePushButton() {
+        if (pushBusy || leavingBoard || currentUserRole !== 'tech') return;
+        if (!pushPublicKey || !pushRegistration) { await preparePush(); return; }
+        pushBusy = true;
+        pushUI('Updating this device…','Please wait…',true);
+        try {
+            if (pushEnabled) {
+                await removeDevicePush();
+                pushUI('Phone notifications are disabled. Your in-app inbox still works.','Enable notifications');
+                return;
+            }
+            // Subscribe directly within the button gesture, not on page load.
+            // An existing local subscription can be registered without another prompt.
+            const s = pushSubscription || await pushRegistration.pushManager.subscribe({
+                userVisibleOnly:true, applicationServerKey:pushPublicKey
+            });
+            pushSubscription = s;
+            try {
+                await pushApi('register',{subscription:s.toJSON()});
+            } catch (error) {
+                // A shared-device subscription already owned by another account is
+                // never transferred. Unsubscribe it and require a fresh user gesture.
+                if (error.code === 'device_already_registered') {
+                    await s.unsubscribe();
+                    pushSubscription = null;
+                    pushUI('Old device registration removed. Tap Enable again for your account.','Enable notifications');
+                    return;
+                }
+                throw error;
+            }
+            pushEnabled = true;
+            pushUI('Phone notifications are enabled on this device.','Disable notifications');
+        } catch (error) {
+            if (Notification.permission === 'denied') {
+                pushUI('Notifications are blocked. Allow them in your device or browser settings.','Notifications blocked',true);
+            } else if (error.code === 'device_limit_reached') {
+                pushUI('This account has reached its device limit. Disable alerts on an old device first.','Try again');
+            } else {
+                pushUI('Could not update notifications. Please try again.','Try again');
+            }
+        } finally { pushBusy = false; }
+    }
+
+    async function dispatchPhonePush(batch) {
+        try {
+            const result = await pushApi('dispatch',{salon_id:SALON_ID,batch_id:batch.id});
+            if (!result.ok || result.failed > 0) return 'Phone delivery could not be fully confirmed.';
+            if (!result.devices) return 'No phone notifications enabled for these technicians.';
+            if (result.accepted > 0) return 'Phone alerts accepted: ' + result.accepted + '.';
+            if (result.expired > 0) return 'An old phone registration expired.';
+            return 'Phone alerts already processed or unavailable.';
+        } catch (_) { return 'Phone delivery could not be confirmed. The in-app inbox was sent.'; }
+    }
+
     async function signOut() {
         if (!supabaseClient || isTvLocked || leavingBoard) return;
-        if (sendInFlight) { alert('Please wait for your notification to finish sending.'); return; }
+        if (sendInFlight || pushBusy) { alert('Please wait for the current notification action to finish.'); return; }
         if ((notificationQueue.size || retryBatch) && !confirm('Sign out with pending notifications? Unsent selections will be discarded.')) return;
         leavingBoard = true;
         const priorEditor = isEditor;
@@ -398,6 +559,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 alert('Some changes have not saved. Please check your connection and try signing out again.');
                 return;
             }
+            if (currentUserRole === 'tech') await removeDevicePush();
             const { error } = await supabaseClient.auth.signOut({ scope: 'local' });
             if (error) throw error;
             signedOut = true;
@@ -1164,7 +1326,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 recordLogEvent({action:'Notification Sent', techId:item.tech_id, techName:boardState.find(t=>t.id===item.tech_id)?.name || item.tech_id,
                     from:item.service_codes.join(' + ') || 'Call', to:item.message});
             }
-            setQueueNotice('Sent ' + batch.items.length + (batch.items.length === 1 ? ' notification.' : ' notifications.'));
+            const inboxNotice = 'Sent ' + batch.items.length + (batch.items.length === 1 ? ' notification.' : ' notifications.');
+            setQueueNotice(inboxNotice + ' Sending phone alerts…');
+            const phoneNotice = await dispatchPhonePush(batch);
+            setQueueNotice(inboxNotice + ' ' + phoneNotice);
         } catch (error) {
             setQueueNotice(retryBatch ? 'Send not confirmed. Retry the same batch to avoid duplicates. ' + (error.message || '') : (error.message || 'Could not prepare the notifications.'), true);
         } finally {
@@ -1329,6 +1494,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             #tech-screen .tp-button:focus-visible { outline:3px solid #93c5fd; outline-offset:2px; }
             #tech-screen .tp-board { display:block; width:100%; color:#fff; background:#2563eb; border-color:#2563eb; margin-top:16px; }
             #tech-screen .tp-caption { color:#64748b; font-size:12px; margin:12px 0; line-height:1.5; }
+            #tech-screen .tp-push-settings { padding:12px 0 16px; margin:0 0 12px; border-bottom:1px solid #e2e8f0; }
+            #tech-screen .tp-push-button { margin-top:10px; width:100%; background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe; }
+            #tech-screen .tp-push-button:disabled { opacity:.65; cursor:default; }
             #tech-screen .tp-card h2 { font-size:17px; margin:0 0 8px; }
             #tech-screen .tp-message { padding:12px; margin:10px 0; background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; }
             #tech-screen .tp-message-text { white-space:pre-line; font-weight:700; font-size:15px; line-height:1.45; overflow-wrap:anywhere; }
@@ -1354,6 +1522,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             </div>
             <div class="tp-card">
                 <h2>Notifications</h2>
+                <div class="tp-push-settings">
+                    <p class="tp-detail" id="tp-push-status" role="status">Checking notification settings…</p>
+                    <button class="tp-button tp-push-button" type="button" id="tp-push-button" disabled>Please wait…</button>
+                </div>
                 <p class="tp-detail hidden" id="tp-inbox-error" role="alert"></p>
                 <div id="tp-inbox" aria-live="polite"><p class="tp-detail">Loading notifications…</p></div>
             </div>
@@ -1364,6 +1536,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('tp-salon').textContent = salonName();
         document.getElementById('tp-greeting').textContent = currentTechName ? 'Hi, ' + currentTechName : 'My status';
         document.getElementById('tp-signout').onclick = signOut;
+        document.getElementById('tp-push-button').onclick = handlePushButton;
         document.getElementById('tp-viewboard').onclick = () => {
             window.location.search = '?salon=' + encodeURIComponent(SALON_ID) + '&screen=board';
         };
@@ -1453,6 +1626,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function startTechSync() {
         createTechDashboard();
         showScreen('tech');
+        void preparePush();
         await loadSalonConfig();
         if (leavingBoard) return;
         activeBoardChannel = supabaseClient.channel('tech-status-' + SALON_ID)
@@ -1465,7 +1639,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         setInterval(refreshTechDashboard, 10000);
         setInterval(refreshTechInbox, 5000);
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden) { refreshTechDashboard(); refreshTechInbox(); }
+            if (!document.hidden) { refreshTechDashboard(); refreshTechInbox(); void preparePush(); }
         });
     }
 
