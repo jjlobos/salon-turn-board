@@ -3,8 +3,70 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Salon Turn Board</title>
-    <link rel="stylesheet" href="./style.css" />
+    <title>VenQueue</title>
+    <meta name="theme-color" content="#141414" />
+    <meta name="application-name" content="VenQueue" />
+    <link rel="icon" type="image/png" href="./app-icon-192.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+    <link rel="stylesheet" href="./style.css?v=7.7-prod.1" />
+    <style>
+        /* Group the staff hub by salon; leave board/TV sizing unchanged. */
+        #home-cards.home-grid.salon-hub-super {
+            display:grid; grid-template-columns:minmax(0,1fr);
+            max-width:850px; margin:16px auto; gap:12px; align-items:start;
+        }
+        #home-cards.home-grid.salon-hub-manager {
+            display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));
+            max-width:none; margin:12px 0; gap:12px; align-items:stretch;
+        }
+        .manager-hub-card { min-height:150px; }
+        .manager-hub-card .btn-notify { margin-top:auto; min-height:44px; }
+        .manager-hub-card .btn-notify:disabled { color:#64748b; background:#e2e8f0; border-color:#cbd5e1; cursor:default; }
+        .salon-hub-card {
+            border:1.5px solid #0f172a; border-radius:12px; background:#f8fafc;
+            overflow:hidden; min-width:0;
+        }
+        .salon-hub-summary {
+            display:flex; align-items:center; justify-content:space-between; gap:14px;
+            min-height:60px; padding:16px 18px; cursor:pointer;
+            font-size:16px; font-weight:800; color:#0f172a; list-style:none;
+            overflow-wrap:anywhere;
+        }
+        .salon-hub-summary::-webkit-details-marker { display:none; }
+        .salon-hub-summary:focus-visible,.salon-hub-action:focus-visible { outline:3px solid #93c5fd; outline-offset:-3px; }
+        .salon-hub-chevron { width:10px; height:10px; flex:0 0 10px; border-right:2px solid #475569; border-bottom:2px solid #475569; transform:rotate(45deg); margin-right:4px; }
+        .salon-hub-card[open] .salon-hub-chevron { transform:rotate(225deg); }
+        .salon-hub-actions { display:grid; gap:8px; padding:12px 16px 16px; border-top:1px solid #dbe2ea; background:white; }
+        .salon-hub-action {
+            display:flex; flex-direction:column; align-items:flex-start; text-align:left;
+            gap:4px; padding:12px 14px; min-height:54px; color:#1d4ed8;
+            background:#eff6ff; border:1px solid #bfdbfe; border-radius:9px;
+            font:inherit; cursor:pointer; width:100%; box-sizing:border-box;
+        }
+        .salon-hub-action:hover:not(:disabled) { background:#dbeafe; }
+        .salon-hub-action-label { font-size:14px; font-weight:800; }
+        .salon-hub-action-hint { font-size:12px; color:#475569; line-height:1.35; }
+        .salon-hub-action:disabled { color:#64748b; background:#f1f5f9; border-color:#e2e8f0; cursor:default; }
+        @media (max-width:600px) {
+            #home-cards.home-grid.salon-hub-super { margin:12px 0; }
+            .salon-hub-summary { font-size:15px; padding:14px; }
+            .salon-hub-actions { padding:10px; }
+        }
+        .vq-auth-links { display:grid; gap:7px; margin-top:5px; }
+        .vq-auth-link { border:0; padding:10px 4px; min-height:40px; background:transparent; color:#1d4ed8; cursor:pointer; font-weight:700; text-align:center; font-size:13px; }
+        .vq-auth-link.primary { background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; }
+        .vq-auth-link:focus-visible { outline:2px solid #93c5fd; }
+        #auth-extra-screen .auth-card { max-width:420px; }
+        #auth-extra-screen .auth-card input { min-height:44px; font-size:16px; box-sizing:border-box; }
+        #auth-extra-screen .auth-card .btn-notify { min-height:44px; }
+        .vq-auth-message { background:#eff6ff;color:#1d4ed8;padding:11px;border-radius:9px;font-size:13px;line-height:1.5;overflow-wrap:anywhere; }
+        .vq-auth-message.error { background:#fff2dc;color:#92400e; }
+        .vq-auth-message.success { background:#ecfdf3;color:#166534;border:1px solid #a7dfbb;display:flex;gap:9px;align-items:flex-start; }
+        .vq-auth-message.success::before { content:"✓"; flex:none; display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#166534;color:#fff;font-size:15px;font-weight:800; }
+        .vq-auth-message.success #vq-auth-message-text { flex:1; min-width:0; }
+        #vq-auth-message-title { font-weight:800;display:block;margin-bottom:3px; }
+    </style>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
@@ -12,15 +74,63 @@
     <section id="auth-screen" class="auth-screen hidden">
         <div class="auth-card">
             <h2>Salon Turn Board Sign In</h2>
-            <p class="auth-muted">Use your assigned Super Admin, Manager, Receptionist, or Tech account.</p>
+            <p class="auth-muted">Sign into your account.</p>
             <form id="login-form">
                 <label for="login-email">Email</label>
-                <input id="login-email" type="email" required placeholder="you@salon.com" />
+                <input id="login-email" autocomplete="username" type="email" required placeholder="you@salon.com" />
                 <label for="login-password">Password</label>
-                <input id="login-password" type="password" required placeholder="••••••••" />
+                <input id="login-password" autocomplete="current-password" type="password" required placeholder="••••••••" />
                 <button type="submit" class="btn-notify auth-submit">Sign In</button>
             </form>
+            <div class="vq-auth-links">
+                <button class="vq-auth-link primary" type="button" id="vq-open-signup">Create technician account</button>
+                <button class="vq-auth-link" type="button" id="vq-open-forgot">Forgot password?</button>
+                <button class="vq-auth-link" type="button" id="vq-open-resend">Resend verification email</button>
+            </div>
             <div id="auth-error" class="auth-error"></div>
+        </div>
+    </section>
+
+    <!-- Public Auth forms, separate from the signed-in role hub. -->
+    <section id="auth-extra-screen" class="auth-screen hidden">
+        <div class="auth-card">
+            <h2 id="vq-auth-title">VenQueue account</h2>
+            <form id="vq-auth-signup" class="hidden">
+                <p class="auth-muted">Create a login with your own email and password. After verification, your salon manager must approve your technician request.</p>
+                <label for="vq-signup-email">Email</label>
+                <input type="email" id="vq-signup-email" required maxlength="320" autocomplete="username" />
+                <label for="vq-signup-password">Password (at least 8 characters)</label>
+                <input type="password" id="vq-signup-password" required minlength="8" maxlength="128" autocomplete="new-password" />
+                <label for="vq-signup-confirm">Confirm password</label>
+                <input type="password" id="vq-signup-confirm" required minlength="8" maxlength="128" autocomplete="new-password" />
+                <button class="btn-notify" type="submit">Create account</button>
+                <button class="vq-auth-link" id="vq-signup-resend" type="button">Resend verification email</button>
+            </form>
+            <form id="vq-auth-forgot" class="hidden">
+                <p class="auth-muted">Enter the email you use to sign into VenQueue.</p>
+                <label for="vq-forgot-email">Email</label>
+                <input type="email" id="vq-forgot-email" required maxlength="320" autocomplete="email" />
+                <button class="btn-notify" type="submit">Send reset link</button>
+            </form>
+            <form id="vq-auth-resend" class="hidden">
+                <p class="auth-muted">We'll send another verification link if your account is awaiting confirmation.</p>
+                <label for="vq-resend-email">Email</label>
+                <input type="email" id="vq-resend-email" required maxlength="320" autocomplete="email" />
+                <button class="btn-notify" type="submit">Send verification email</button>
+            </form>
+            <div id="vq-auth-recovery" class="hidden">
+                <p id="vq-recovery-explanation" class="auth-muted">Checking your reset link…</p>
+                <form id="vq-recovery-form" class="hidden">
+                    <label for="vq-recovery-password">New password (at least 8 characters)</label>
+                    <input type="password" id="vq-recovery-password" required minlength="8" maxlength="128" autocomplete="new-password" />
+                    <label for="vq-recovery-confirm">Confirm new password</label>
+                    <input type="password" id="vq-recovery-confirm" required minlength="8" maxlength="128" autocomplete="new-password" />
+                    <button class="btn-notify" type="submit">Update password</button>
+                </form>
+                <button class="vq-auth-link" id="vq-recovery-new-link" type="button">Request a new reset email</button>
+            </div>
+            <div class="vq-auth-message hidden" id="vq-auth-message" role="status" aria-live="polite"><div id="vq-auth-message-text"><strong id="vq-auth-message-title" class="hidden"></strong><span id="vq-auth-message-body"></span></div></div>
+            <button class="vq-auth-link" id="vq-auth-back" type="button">Back to sign in</button>
         </div>
     </section>
 
@@ -96,6 +206,7 @@
                             <button type="button" class="btn-svc" data-code="SeaP">SeaP</button>
                         </div>
                         <div class="service-row">
+                            <button type="button" class="btn-svc" data-code="S.O" title="Soak off">S.O</button>
                             <button type="button" class="btn-svc" data-code="FS">FS</button>
                             <button type="button" class="btn-svc" data-code="Acr Fill">Acr Fill</button>
                             <button type="button" class="btn-svc" data-code="Gel X">Gel X</button>
@@ -151,16 +262,9 @@
                 <button id="close-settings-btn" class="btn-history" type="button">Close</button>
             </div>
             <div class="modal-body">
-                <h4>Add / Edit Technician</h4>
-                <div class="inline-form">
-                    <input id="new-tech-name" type="text" placeholder="Tech name (e.g. Linh)" />
-                    <select id="new-tech-color">
-                        <option value="red">Red Circle</option>
-                        <option value="yellow">Navy Circle</option>
-                    </select>
-                    <button id="add-tech-btn" class="btn-notify" type="button">Save Tech</button>
-                </div>
-                <div id="roster-list" class="roster-list"></div>
+                <h4>Technician roster</h4>
+                <button id="manage-techs-link" class="btn-notify" type="button">Manage Technicians</button>
+                <p class="auth-muted">Add, edit, link or deactivate technician accounts in their own management screen.</p>
 
                 <h4>Service Acronym Translations</h4>
                 <div class="inline-form">
@@ -173,6 +277,18 @@
         </div>
     </div>
 
-    <script src="./script.js"></script>
+    <script src="./script.js?v=7.7-prod.1"></script>
+    <!-- Register the PWA worker without caching the live board or auth data. -->
+    <script>
+        if ('serviceWorker' in navigator && window.isSecureContext &&
+            new URLSearchParams(window.location.search).get('view') !== 'tv') {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./sw.js', {
+                    scope: './',
+                    updateViaCache: 'none'
+                }).catch(error => console.warn('VenQueue app registration:', error));
+            });
+        }
+    </script>
 </body>
 </html>
